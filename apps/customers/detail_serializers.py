@@ -34,9 +34,6 @@ class PaymentEntrySerializer(serializers.Serializer):
     date = serializers.DateField()
     amount = serializers.DecimalField(max_digits=14, decimal_places=2)
     type = serializers.CharField(required=False, allow_blank=True)
-    tally_sync_status = serializers.ChoiceField(
-        choices=["synced", "pending", "failed"]
-    )
 
 
 class CustomerSummarySerializer(serializers.Serializer):
@@ -64,7 +61,6 @@ class RecentOrderSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=14, decimal_places=2)
     status = serializers.CharField()
     sync_status = serializers.CharField(default="synced")
-    tally_synced_at = serializers.DateTimeField(allow_null=True, required=False)
 
 
 class CustomerOrdersSerializer(serializers.Serializer):
@@ -72,7 +68,6 @@ class CustomerOrdersSerializer(serializers.Serializer):
     pending_orders = serializers.IntegerField()
     avg_order_value = serializers.DecimalField(max_digits=16, decimal_places=2)
     recent_orders = RecentOrderSerializer(many=True)
-    tally_sync_status = serializers.DictField(child=serializers.IntegerField())
 
 
 class UpcomingPaymentSerializer(serializers.Serializer):

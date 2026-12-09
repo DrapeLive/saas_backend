@@ -35,7 +35,6 @@ class PlanListSerializer(serializers.ModelSerializer):
             "max_products",
             "max_orders_per_month",
             "storage_gb",
-            "tally_sync_enabled",
             "whatsapp_enabled",
             "gst_verify_enabled",
             "analytics_advanced",
@@ -70,7 +69,6 @@ class PlanCreateUpdateSerializer(serializers.ModelSerializer):
             "max_products",
             "max_orders_per_month",
             "storage_gb",
-            "tally_sync_enabled",
             "whatsapp_enabled",
             "gst_verify_enabled",
             "analytics_advanced",
@@ -184,6 +182,8 @@ class SubscriptionPaymentDetailSerializer(SubscriptionPaymentListSerializer):
 
 
 class SubscriptionPaymentCreateSerializer(serializers.ModelSerializer):
+    idempotency_key = serializers.CharField(max_length=100)
+
     class Meta:
         model = SubscriptionPayment
         fields: ClassVar[list[str]] = [
@@ -198,19 +198,24 @@ class SubscriptionPaymentCreateSerializer(serializers.ModelSerializer):
         ]
 
     def validate_amount(self, value):
-        if value <= 0:
-            raise serializers.ValidationError("Payment amount must be greater than zero.")
+        if value < 0:
+            raise serializers.ValidationError("Payment amount cannot be negative.")
         return value
 
-    def validate_subscription(self, value):
-        if value.status == SubscriptionStatus.CANCELLED:
+    def validate_currency(self, value):
+        if value.upper() != "INR":
             raise serializers.ValidationError(
-                "Cancelled subscriptions must be reactivated before payment."
+                "Subscription payments are recorded in INR."
             )
-        return value
+        return "INR"
 
 
 class SubscriptionPaymentStatusSerializer(serializers.Serializer):
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class SubscriptionCancelSerializer(serializers.Serializer):
+    at_period_end = serializers.BooleanField(default=False)
     notes = serializers.CharField(required=False, allow_blank=True)
 
 
@@ -228,6 +233,8 @@ class SubscriptionListSerializer(serializers.ModelSerializer):
             "plan_tier",
             "billing_cycle",
             "status",
+            "lifecycle_status",
+            "cancel_at_period_end",
             "trial_end",
             "current_period_end",
             "price_paid",
@@ -240,6 +247,51 @@ class SubscriptionListSerializer(serializers.ModelSerializer):
 
 
 class SubscriptionDetailSerializer(serializers.ModelSerializer):
+    company_name = serializers.CharField(
+        source="company.name", read_only=True, default=""
+    )
+    pending_plan = PlanListSerializer(read_only=True)
+    live_usage = serializers.SerializerMethodField()
+    grace_period_end = serializers.SerializerMethodField()
+    amount_due = serializers.SerializerMethodField()
+    feature_availability = serializers.SerializerMethodField()
+
+    def get_grace_period_end(self, obj) -> str | None:
+        from datetime import timedelta
+        from apps.subscriptions.services import GRACE_DAYS
+
+        end = obj.grace_period_end
+        if (
+            end is None
+            and obj.lifecycle_status == "past_due"
+            and obj.current_period_end
+        ):
+            end = obj.current_period_end + timedelta(days=GRACE_DAYS)
+        return end.isoformat() if end else None
+
+    def get_live_usage(self, obj) -> list[dict]:
+        from apps.subscriptions.entitlements import live_usage
+
+        return live_usage(obj)
+
+    def get_amount_due(self, obj) -> str:
+        from apps.subscriptions.services import payment_quote
+
+        return payment_quote(obj)["amount"]
+
+    def get_feature_availability(self, obj) -> dict:
+        from django.conf import settings
+
+        return {
+            "whatsapp_enabled": False,
+            "gst_verify_enabled": bool(settings.GSTIN_API_KEY),
+            "analytics_advanced": True,
+            "offline_mode_enabled": True,
+            "api_access_enabled": False,
+            "custom_domain_enabled": False,
+            "dedicated_support": False,
+        }
+
     plan = PlanListSerializer(read_only=True)
     events = SubscriptionEventSerializer(many=True, read_only=True)
     usage = UsageSnapshotSerializer(source="usage_snapshots", many=True, read_only=True)
@@ -251,8 +303,16 @@ class SubscriptionDetailSerializer(serializers.ModelSerializer):
         fields: ClassVar[list[str]] = [
             "id",
             "plan",
+            "company_name",
+            "pending_plan",
+            "pending_billing_cycle",
+            "amount_due",
+            "feature_availability",
+            "live_usage",
             "billing_cycle",
             "status",
+            "lifecycle_status",
+            "cancel_at_period_end",
             "trial_start",
             "trial_end",
             "current_period_start",
@@ -271,8 +331,14 @@ class SubscriptionDetailSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.IntegerField(allow_null=True))
     def get_days_remaining(self, obj):
-        if obj.current_period_end:
-            delta = obj.current_period_end - timezone.now().date()
+        end = obj.current_period_end
+        if obj.lifecycle_status == "past_due":
+            from apps.subscriptions.services import GRACE_DAYS
+            from datetime import timedelta
+
+            end = obj.grace_period_end or end + timedelta(days=GRACE_DAYS)
+        if end:
+            delta = end - timezone.localdate()
             return max(0, delta.days)
         return None
 

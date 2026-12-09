@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from apps.subscriptions.entitlements import EntitlementError, require_feature, require_upload_capacity
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.permissions import IsAdminOrSubAdmin
 from apps.sub_admin.permissions import ModulePermission
@@ -90,6 +91,7 @@ class PaymentViewSet(GenericViewSet):
         serializer = PaymentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
+        require_upload_capacity(company, serializer.validated_data)
         payment = serializer.save(company=company, recorded_by=request.user)
 
         # Update invoice paid / due amounts
@@ -111,16 +113,16 @@ class PaymentViewSet(GenericViewSet):
             PaymentDetailSerializer(payment).data, status=status.HTTP_201_CREATED
         )
 
-    # DELETE /api/payments/<pk>/  — only for non-Tally payments
+    # DELETE /api/payments/<pk>/  — only for locally recorded payments
     def destroy(self, request, pk=None):
         company = self._get_company(request)
         payment = self._get_payment(pk, company)
         if not payment:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        if payment.is_from_tally:
+        if payment.is_imported:
             return Response(
                 {
-                    "detail": "Tally-synced payments cannot be deleted here. Reverse in Tally."
+                    "detail": "Imported payments cannot be deleted here."
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
@@ -210,16 +212,6 @@ class OutstandingAgingViewSet(GenericViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        # tasks.send_payment_reminders.delay(
-        #     company_id=str(company.id),
-        #     customer_ids=[str(c) for c in data["customer_ids"]],
-        #     channel=data["channel"],
-        #     message=data.get("message", ""),
-        # )
-        return Response(
-            {
-                "detail": f"Reminders queued for {len(data['customer_ids'])} customer(s).",
-                "channel": data["channel"],
-                "customer_count": len(data["customer_ids"]),
-            }
-        )
+        if data["channel"] in ("whatsapp", "both"):
+            require_feature(company, "whatsapp_enabled", "WhatsApp payment reminders")
+        raise EntitlementError("CHANNEL_UNAVAILABLE", "Payment reminders are not configured.", status_code=503)

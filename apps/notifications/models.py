@@ -102,6 +102,14 @@ class FCMDevice(models.Model):
     class Meta:
         db_table = "notifications_fcm_device"
         unique_together = [("user", "device_id")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("fcm_token",), condition=models.Q(is_active=True), name="fcm_unique_active_token",
+            ),
+            models.UniqueConstraint(
+                fields=("device_id",), condition=models.Q(is_active=True), name="fcm_unique_active_installation",
+            ),
+        ]
         indexes = [models.Index(fields=["fcm_token", "is_active"])]
 
     def __str__(self):

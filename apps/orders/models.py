@@ -84,13 +84,12 @@ class Order(CompanyScopeModel):
     rejection_reason = models.TextField(blank=True)
 
     is_offline_order = models.BooleanField(default=False)
+    offline_ref = models.CharField(max_length=100, blank=True)
     offline_created_at = models.DateTimeField(null=True, blank=True)
     sync_status = models.CharField(
         max_length=20, default="synced"
     )  # synced / pending / failed
 
-    tally_invoice_id = models.CharField(max_length=100, blank=True)
-    tally_synced_at = models.DateTimeField(null=True, blank=True)
 
     # Timestamps
     submitted_at = models.DateTimeField(null=True, blank=True)
@@ -108,6 +107,11 @@ class Order(CompanyScopeModel):
             models.Index(fields=["status", "draft_expires_at"]),
         ]
         constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=["company", "agent", "offline_ref"],
+                condition=~models.Q(offline_ref=""),
+                name="unique_offline_order_ref",
+            ),
             models.UniqueConstraint(
                 fields=["company", "order_number"],
                 name="uniq_order_number_per_company",

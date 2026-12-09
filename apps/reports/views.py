@@ -23,6 +23,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from apps.subscriptions.entitlements import require_feature
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.permissions import CompanyApproved, IsAdminOrSubAdmin
 from apps.sub_admin.permissions import ModulePermission
@@ -64,6 +65,10 @@ class ReportsViewSet(GenericViewSet):
     permission_module = "reports"
     permission_action_map = {"summary": "view"}
     pagination_class = DefaultPageNumberPagination
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        require_feature(self._company(request), "analytics_advanced", "Advanced reports")
 
     def _company(self, request):
         return get_company(request)

@@ -36,8 +36,7 @@ class Payment(CompanyScopeModel):
     )
     notes = models.TextField(blank=True)
 
-    is_from_tally = models.BooleanField(default=False)
-    tally_ref = models.CharField(max_length=100, blank=True)
+    is_imported = models.BooleanField(default=False)
     recorded_by = models.ForeignKey(
         "accounts.User", null=True, on_delete=models.SET_NULL
     )

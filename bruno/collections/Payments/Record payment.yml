@@ -75,8 +75,7 @@ examples:
             "reference_no": "",
             "receipt_file": "",
             "notes": "",
-            "is_from_tally": false,
-            "tally_ref": "",
+            "is_imported": false,
             "recorded_by_name": "",
             "created_at": "",
             "updated_at": ""

@@ -50,7 +50,6 @@ examples:
               "subscription_status": "",
               "trial_end": "",
               "period_end": "",
-              "tally_enabled": false,
               "whatsapp_enabled": false,
               "setup_completed": false,
               "created_at": "",

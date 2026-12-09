@@ -112,8 +112,6 @@ examples:
             "is_offline_order": false,
             "offline_created_at": "",
             "sync_status": "",
-            "tally_invoice_id": "",
-            "tally_synced_at": "",
             "submitted_at": "",
             "confirmed_at": "",
             "dispatched_at": "",

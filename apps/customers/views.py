@@ -1,3 +1,4 @@
+from django.db import transaction
 from decimal import Decimal
 
 from django.db.models import DecimalField, Q, Sum, Value
@@ -14,6 +15,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from apps.subscriptions.entitlements import EntitlementError, has_feature, require_capacity, require_feature, require_upload_capacity
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.models import RoleType
 from apps.accounts.permissions import CompanyApproved, IsCompanyStaff
@@ -46,7 +48,7 @@ from apps.customers.serializers import (
     CustomerUpdateSerializer,
     GstinVerifyResponseSerializer,
 )
-from apps.customers.services import verify_gstin
+from apps.customers.services import lookup_gstin, verify_gstin
 from apps.invoices.models import Invoice, InvoiceStatus, InvoiceType
 from apps.sub_admin.services import scope_customer_queryset
 
@@ -271,6 +273,7 @@ class CustomerViewSet(GenericViewSet):
             "create",
             "update",
             "documents",
+            "lookup_gstin",
             "partial_update",
             "destroy",
             "communication_logs",
@@ -281,18 +284,16 @@ class CustomerViewSet(GenericViewSet):
         return [*perms, ModulePermission()]
 
     def get_queryset(self):
-        return CustomerProfile.objects.select_related(
+        rows = CustomerProfile.objects.filter(company=self._get_company(self.request)).select_related(
             "company", "assigned_agent__user", "user"
         )
+        return scope_customer_queryset(self.request.user, rows)
 
     def _get_company(self, request):
         return request.company or request.user.company
 
     def list(self, request, *args, **kwargs):
-        id = self._get_company(request)
-
-        customers = self.get_queryset().filter(company=id)
-        customers = scope_customer_queryset(request.user, customers)
+        customers = self.get_queryset()
 
         search = request.query_params.get("search")
         if search:
@@ -379,6 +380,7 @@ class CustomerViewSet(GenericViewSet):
         serializer = CustomerSerializer(customer)
         return Response(serializer.data)
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         company = self._get_company(request)
         gstin = request.data.get("gstin", "")
@@ -392,8 +394,9 @@ class CustomerViewSet(GenericViewSet):
             )
         serializer = CustomerCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        require_capacity(company, "customers")
         customer = serializer.save(company=company)
-        if customer.gstin:
+        if customer.gstin and has_feature(company, "gst_verify_enabled"):
             result = verify_gstin(customer.gstin)
             if result["valid"]:
                 customer.gstin_verified = True
@@ -417,7 +420,7 @@ class CustomerViewSet(GenericViewSet):
         serializer = CustomerUpdateSerializer(customer, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         customer = serializer.save()
-        if "gstin" in request.data and customer.gstin:
+        if "gstin" in request.data and customer.gstin and has_feature(customer.company, "gst_verify_enabled"):
             result = verify_gstin(customer.gstin)
             if result["valid"]:
                 customer.gstin_verified = True
@@ -461,7 +464,13 @@ class CustomerViewSet(GenericViewSet):
         for i, row in enumerate(rows, start=1):
             row_serializer = CustomerCreateSerializer(data=row)
             if row_serializer.is_valid():
-                customer = row_serializer.save(company=company)
+                try:
+                    with transaction.atomic():
+                        require_capacity(company, "customers")
+                        customer = row_serializer.save(company=company)
+                except EntitlementError as error:
+                    errors.append({"row_number": i, "errors": error.detail})
+                    continue
                 created.append(CustomerSerializer(customer).data)
             else:
                 errors.append({"row_number": i, "errors": row_serializer.errors})
@@ -470,14 +479,21 @@ class CustomerViewSet(GenericViewSet):
             status=status.HTTP_201_CREATED if created else status.HTTP_400_BAD_REQUEST,
         )
 
+    @action(detail=False, methods=["get"], url_path=r"gstin/(?P<gstin>[A-Za-z0-9]+)")
+    def lookup_gstin(self, request, gstin=None):
+        company = self._get_company(request)
+        require_feature(company, "gst_verify_enabled", "GST verification")
+        return Response(lookup_gstin(gstin))
+
     @action(detail=True, methods=["post"], url_path="verify-gstin")
     def verify_gstin(self, request, *args, **kwargs):
         customer = self.get_object()
+        require_feature(customer.company, "gst_verify_enabled", "GST verification")
         if not customer.gstin:
             return Response(
                 {"error": "Customer has no GSTIN"}, status=status.HTTP_400_BAD_REQUEST
             )
-        result = verify_gstin(customer.gstin)
+        result = verify_gstin(customer.gstin, strict=True)
         if result["valid"]:
             customer.gstin_verified = True
             customer.gstin_legal_name = result["legal_name"]
@@ -508,6 +524,7 @@ class CustomerViewSet(GenericViewSet):
         return Response({"is_credit_blocked": False})
 
     @action(detail=True, methods=["get", "post"], url_path="documents")
+    @transaction.atomic
     def documents(self, request, *args, **kwargs):
         customer = self.get_object()
         if request.method == "GET":
@@ -516,6 +533,7 @@ class CustomerViewSet(GenericViewSet):
             return Response(serializer.data)
         serializer = CustomerDocumentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        require_upload_capacity(customer.company, serializer.validated_data)
         doc = serializer.save(customer=customer, uploaded_by=request.user)
         return Response(
             CustomerDocumentSerializer(doc).data, status=status.HTTP_201_CREATED

@@ -52,8 +52,7 @@ examples:
                 "id": "",
                 "date": "",
                 "amount": "",
-                "type": "",
-                "tally_sync_status": "synced"
+                "type": ""
               }
             ],
             "upcoming_payment": ""

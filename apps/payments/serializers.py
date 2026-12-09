@@ -31,7 +31,7 @@ class PaymentListSerializer(serializers.ModelSerializer):
             "payment_date",
             "mode",
             "reference_no",
-            "is_from_tally",
+            "is_imported",
             "recorded_by_name",
             "created_at",
         ]
@@ -67,8 +67,7 @@ class PaymentDetailSerializer(serializers.ModelSerializer):
             "reference_no",
             "receipt_file",
             "notes",
-            "is_from_tally",
-            "tally_ref",
+            "is_imported",
             "recorded_by_name",
             "created_at",
             "updated_at",

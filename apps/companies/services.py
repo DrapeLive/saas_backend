@@ -6,12 +6,10 @@ from apps.subscriptions.models import Plan
 
 def apply_plan_to_company(company: Company, plan: Plan) -> None:
     # Feature toggles mirrored onto the Company record
-    company.tally_enabled = plan.tally_sync_enabled
     company.whatsapp_enabled = plan.whatsapp_enabled
     company.gst_verify_enabled = plan.gst_verify_enabled
     company.save(
         update_fields=[
-            "tally_enabled",
             "whatsapp_enabled",
             "gst_verify_enabled",
         ]

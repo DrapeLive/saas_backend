@@ -40,7 +40,7 @@ def _agent_order_ids(agent, company):
 
 
 def agent_overview(agent, company, today=None):
-    """All tab: credit cards + recent transactions + invoice tally placeholder."""
+    """All tab: credit cards + recent transactions."""
     today = today or date.today()
 
     credit = recompute_agent_credit(agent.id, company.id)
@@ -53,11 +53,10 @@ def agent_overview(agent, company, today=None):
     pending_invoices = (
         Invoice.objects.filter(company=company, order_id__in=order_ids)
         .exclude(status__in=("paid", "void"))
-        .filter(order__tally_synced_at__isnull=True)
         .count()
     )
     pending_payments = (
-        Payment.objects.filter(agent=agent, company=company, is_from_tally=False).count()
+        Payment.objects.filter(agent=agent, company=company).count()
     )
 
     return {
@@ -79,7 +78,6 @@ def agent_overview(agent, company, today=None):
             "payments": pending_payments,
         },
         "recent_transactions": agent_transactions(agent, company, limit=15),
-        "invoice_tally": None,
     }
 
 

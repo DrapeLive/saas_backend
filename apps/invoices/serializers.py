@@ -3,6 +3,7 @@ from typing import ClassVar
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
+from apps.invoices.documents import invoice_document_rows
 from apps.invoices.models import Invoice, InvoiceItem, InvoiceStatus, InvoiceType
 
 
@@ -82,6 +83,13 @@ class InvoiceListSerializer(serializers.ModelSerializer):
 
 
 class InvoiceDetailSerializer(serializers.ModelSerializer):
+    seller_name = serializers.CharField(source="company.name", read_only=True)
+    order_number = serializers.CharField(source="order.order_number", read_only=True, default="")
+    document_rows = serializers.SerializerMethodField()
+
+    def get_document_rows(self, obj) -> list[dict]:
+        return invoice_document_rows(obj)
+
     customer_name = serializers.CharField(
         source="customer.trade_name", read_only=True
     )
@@ -97,6 +105,9 @@ class InvoiceDetailSerializer(serializers.ModelSerializer):
             "id",
             "invoice_type",
             "invoice_number",
+            "seller_name",
+            "order_number",
+            "document_rows",
             "order",
             "customer",
             "customer_name",

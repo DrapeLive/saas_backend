@@ -89,12 +89,7 @@ services:
 
     command: >
       sh -c "python manage.py collectstatic --noinput &&
-      gunicorn ${DJANGO_PROJECT}.wsgi:application
-      --bind 0.0.0.0:8000
-      --workers 3
-      --timeout 120
-      --access-logfile -
-      --error-logfile -"
+      daphne -b 0.0.0.0 -p 8000 ${DJANGO_PROJECT}.asgi:application"
 
     expose:
       - "8000"

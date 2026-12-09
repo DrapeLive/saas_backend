@@ -36,7 +36,6 @@ class AgentOverviewDetailSerializer(serializers.Serializer):
     total_paid_ytd = serializers.DecimalField(max_digits=16, decimal_places=2)
     pending_sync = PendingSyncSerializer()
     recent_transactions = AgentTransactionSerializer(many=True)
-    invoice_tally = serializers.JSONField(required=False, allow_null=True)
 
 
 class AgentCommissionSerializer(serializers.ModelSerializer):

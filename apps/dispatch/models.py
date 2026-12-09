@@ -30,7 +30,7 @@ class Transport(CompanyScopeModel):
 class Dispatch(CompanyScopeModel):
     """
     Dispatch/shipment record created when order is marked 'Dispatched'.
-    Triggers: Sales Invoice generation + Tally sync + WhatsApp notification.
+    Triggers: Sales Invoice generation + WhatsApp notification.
     """
 
     order = models.OneToOneField(

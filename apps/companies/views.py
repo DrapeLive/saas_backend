@@ -1,13 +1,13 @@
 from datetime import timedelta
 
 from django.db import transaction
-from django.utils.timezone import now
+from django.utils.timezone import localdate, now
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.permissions import CompanyApproved, IsAdmin, IsSuperAdmin
@@ -23,7 +23,10 @@ from apps.companies.serializers import (
     ExtendTrialSerializer,
 )
 from apps.subscriptions.models import SubscriptionEvent, SubscriptionStatus
-from apps.subscriptions.services import set_subscription_status
+from apps.subscriptions.entitlements import USABLE, require_upload_capacity
+from apps.subscriptions.services import (
+    approve_company, effective_status, resume_subscription, set_subscription_status,
+)
 
 
 class SuperAdminCompanyViewSet(GenericViewSet):
@@ -38,13 +41,13 @@ class SuperAdminCompanyViewSet(GenericViewSet):
         return CompanyListSerializer
 
     def list(self, request, *args, **kwargs):
-        companies = Company.objects.all().order_by("-created_at")
+        companies = Company.objects.filter(is_deleted=False).select_related("subscription__plan").order_by("-created_at")
         serializer = CompanyListSerializer(companies, many=True)
         return Response(serializer.data)
 
     def retrieve(self, request, pk=None, *args, **kwargs):
         try:
-            company = Company.objects.get(pk=pk)
+            company = Company.objects.get(pk=pk, is_deleted=False)
         except Company.DoesNotExist:
             return Response(
                 {"detail": "Company not found."},
@@ -53,6 +56,7 @@ class SuperAdminCompanyViewSet(GenericViewSet):
         serializer = CompanySerializer(company)
         return Response(serializer.data)
 
+    @transaction.atomic
     def update(self, request, pk=None, *args, **kwargs):
         company = self._get_company(pk, request)
         if company is None:
@@ -63,6 +67,7 @@ class SuperAdminCompanyViewSet(GenericViewSet):
         old_data = CompanySerializer(company).data
         serializer = CompanyUpdateSerializer(company, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        require_upload_capacity(company, serializer.validated_data, replaced=company.logo)
         serializer.save()
 
         changed = _audit_changes(serializer, request, old_data)
@@ -80,7 +85,7 @@ class SuperAdminCompanyViewSet(GenericViewSet):
     @transaction.atomic
     def update_status(self, request, pk=None, *args, **kwargs):
         try:
-            company = Company.objects.get(pk=pk)
+            company = Company.objects.select_for_update().get(pk=pk, is_deleted=False)
         except Company.DoesNotExist:
             return Response(
                 {"detail": "Company not found."},
@@ -92,38 +97,23 @@ class SuperAdminCompanyViewSet(GenericViewSet):
 
         old_status = company.status
         new_status = serializer.validated_data["status"]
-        subscription_status = {
-            CompanyStatus.TRIAL: SubscriptionStatus.TRIAL,
-            CompanyStatus.ACTIVE: SubscriptionStatus.ACTIVE,
-            CompanyStatus.GRACE: SubscriptionStatus.GRACE,
-            CompanyStatus.EXPIRED: SubscriptionStatus.EXPIRED,
-            CompanyStatus.SUSPENDED: SubscriptionStatus.SUSPENDED,
-        }.get(new_status)
-        if company.subscription_id and subscription_status:
-            set_subscription_status(
-                company.subscription,
-                subscription_status,
-                today=now().date(),
-                reset_period=new_status == CompanyStatus.ACTIVE,
-            )
-        else:
-            company.status = new_status
-            company.save(update_fields=["status"])
-
-        if company.subscription_id and new_status in (
-            CompanyStatus.SUSPENDED,
-            CompanyStatus.ACTIVE,
+        reason = serializer.validated_data.get("reason", "")
+        if old_status == CompanyStatus.PENDING and not company.subscription_id and new_status in (
+            CompanyStatus.TRIAL, CompanyStatus.ACTIVE,
         ):
-            SubscriptionEvent.objects.create(
-                subscription=company.subscription,
-                event_type=(
-                    SubscriptionEvent.EventType.SUSPENDED
-                    if new_status == CompanyStatus.SUSPENDED
-                    else SubscriptionEvent.EventType.REACTIVATED
-                ),
-                performed_by=request.user,
-                notes=serializer.validated_data.get("reason", ""),
-            )
+            if approve_company(company, request.user) is None:
+                return Response({"detail": "Configure an active Starter plan with a trial before approving companies."}, status=409)
+        elif new_status == CompanyStatus.SUSPENDED:
+            return self.suspend(request, pk)
+        elif old_status == CompanyStatus.SUSPENDED and new_status == CompanyStatus.ACTIVE:
+            return self.activate(request, pk)
+        elif new_status != old_status:
+            return Response({"detail": "Use the subscription actions to change the company's billing status."}, status=409)
+
+        self._log_audit(
+            request, company, "company.status",
+            old_value={"status": old_status}, new_value={"status": company.status, "reason": reason},
+        )
 
         return Response(
             {
@@ -146,16 +136,19 @@ class SuperAdminCompanyViewSet(GenericViewSet):
             user_agent=request.META.get("HTTP_USER_AGENT", "")[:500],
         )
 
-    def _get_company(self, pk, request):
+    def _get_company(self, pk, request, *, lock=False):
         try:
-            return Company.objects.get(pk=pk)
+            companies = Company.objects.filter(is_deleted=False)
+            if lock:
+                companies = companies.select_for_update()
+            return companies.get(pk=pk)
         except Company.DoesNotExist:
             return None
 
     @action(detail=True, methods=["post"], url_path="suspend")
     @transaction.atomic
     def suspend(self, request, pk=None):
-        company = self._get_company(pk, request)
+        company = self._get_company(pk, request, lock=True)
         if company is None:
             return Response(
                 {"detail": "Company not found."}, status=status.HTTP_404_NOT_FOUND
@@ -201,7 +194,7 @@ class SuperAdminCompanyViewSet(GenericViewSet):
     @action(detail=True, methods=["post"], url_path="activate")
     @transaction.atomic
     def activate(self, request, pk=None):
-        company = self._get_company(pk, request)
+        company = self._get_company(pk, request, lock=True)
         if company is None:
             return Response(
                 {"detail": "Company not found."}, status=status.HTTP_404_NOT_FOUND
@@ -213,14 +206,10 @@ class SuperAdminCompanyViewSet(GenericViewSet):
             )
 
         if company.subscription_id:
-            set_subscription_status(
-                company.subscription,
-                SubscriptionStatus.ACTIVE,
-                today=now().date(),
-                reset_period=True,
-            )
+            resume_subscription(company.subscription, localdate())
+            company.refresh_from_db()
         else:
-            company.status = CompanyStatus.ACTIVE
+            company.status = CompanyStatus.PENDING
             company.save(update_fields=["status"])
 
         SubscriptionEvent.objects.create(
@@ -247,7 +236,7 @@ class SuperAdminCompanyViewSet(GenericViewSet):
     @action(detail=True, methods=["post"], url_path="extend-trial")
     @transaction.atomic
     def extend_trial(self, request, pk=None):
-        company = self._get_company(pk, request)
+        company = self._get_company(pk, request, lock=True)
         if company is None:
             return Response(
                 {"detail": "Company not found."}, status=status.HTTP_404_NOT_FOUND
@@ -257,7 +246,7 @@ class SuperAdminCompanyViewSet(GenericViewSet):
         serializer.is_valid(raise_exception=True)
 
         days = serializer.validated_data["days"]
-        reason = serializer.validated_data["reason"]
+        reason = serializer.validated_data.get("reason", "")
 
         sub = company.subscription
         if sub is None:
@@ -265,7 +254,7 @@ class SuperAdminCompanyViewSet(GenericViewSet):
                 {"detail": "Company has no subscription."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if sub.status != "trial":
+        if effective_status(sub) != SubscriptionStatus.TRIAL:
             return Response(
                 {"detail": "Can only extend trial period."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -305,19 +294,19 @@ class SuperAdminCompanyViewSet(GenericViewSet):
                 {"detail": "Company not found."}, status=status.HTTP_404_NOT_FOUND
             )
 
-        admin = company.members.filter(role="admin").first()
+        admin = company.members.filter(role="admin", is_active=True).first()
         if admin is None:
             return Response(
                 {"detail": "Company has no admin user."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        refresh = RefreshToken.for_user(admin)
-        refresh.set_exp(lifetime=timedelta(minutes=30))
-        refresh["role"] = admin.role
-        refresh["company_id"] = str(admin.company_id)
-        refresh["is_super_admin"] = False
-        refresh["impersonating"] = True
+        access = AccessToken.for_user(admin)
+        access.set_exp(lifetime=timedelta(minutes=30))
+        access["role"] = admin.role
+        access["company_id"] = str(admin.company_id)
+        access["is_super_admin"] = False
+        access["impersonating"] = True
 
         self._log_audit(
             request,
@@ -325,15 +314,16 @@ class SuperAdminCompanyViewSet(GenericViewSet):
             "superadmin.impersonate",
             new_value={"impersonated_user": str(admin.pk), "expires_in": "30m"},
         )
-        return Response({"access": str(refresh.access_token), "expires_in": 1800})
+        return Response({"access": str(access), "expires_in": 1800})
 
+    @transaction.atomic
     def destroy(self, request, pk=None):
-        company = self._get_company(pk, request)
+        company = self._get_company(pk, request, lock=True)
         if company is None:
             return Response(
                 {"detail": "Company not found."}, status=status.HTTP_404_NOT_FOUND
             )
-        if company.status == "active":
+        if company.subscription_id and effective_status(company.subscription) in USABLE:
             return Response(
                 {"detail": "Cannot delete a company with an active subscription."},
                 status=status.HTTP_409_CONFLICT,
@@ -366,6 +356,7 @@ class CompanyDetailViewSet(GenericViewSet):
             )
         return Response(CompanySerializer(company).data)
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         company = request.company
         if company is None:
@@ -377,6 +368,7 @@ class CompanyDetailViewSet(GenericViewSet):
         old_data = CompanySerializer(company).data
         serializer = CompanyUpdateSerializer(company, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        require_upload_capacity(company, serializer.validated_data, replaced=company.logo)
         serializer.save()
 
         changed = _audit_changes(serializer, request, old_data)

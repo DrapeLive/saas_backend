@@ -23,6 +23,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from apps.subscriptions.entitlements import require_capacity
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.permissions import (
     CanManageUsers,
@@ -245,7 +246,7 @@ from apps.sub_admin.services import scope_agent_membership_queryset
         summary="Agent detail (All tab)",
         description=(
             "Admin/sub-admin. Cards (credit balance, total paid YTD, pending sync), "
-            "recent transactions and the invoice tally placeholder for one agent."
+            "recent transactions for one agent."
         ),
         responses={
             200: AgentOverviewDetailSerializer,
@@ -383,6 +384,7 @@ class AgentMembershipViewSet(GenericViewSet):
                 agent=OuterRef("agent"),
                 company=OuterRef("company"),
             )
+            .exclude(status="draft")
             .values("agent")
             .annotate(c=Count("customer", distinct=True))
             .values("c")[:1]
@@ -587,6 +589,7 @@ class AgentMembershipViewSet(GenericViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def approve(self, request, pk=None, *args, **kwargs):
         try:
             membership = self.get_queryset().get(pk=pk)
@@ -607,6 +610,10 @@ class AgentMembershipViewSet(GenericViewSet):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        require_capacity(membership.company, "agents")
+        membership.refresh_from_db(fields=["status"])
+        if membership.status == AgentCompanyMembership.MembershipStatus.ACTIVE:
+            return Response(AgentMembershipSerializer(membership).data)
         membership.status = AgentCompanyMembership.MembershipStatus.ACTIVE
         membership.approved_by = request.user
         membership.joined_at = now()
@@ -668,6 +675,7 @@ class AgentMembershipViewSet(GenericViewSet):
         return Response(AgentMembershipSerializer(membership).data)
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def reactivate(self, request, pk=None, *args, **kwargs):
         try:
             membership = self.get_queryset().get(pk=pk)
@@ -688,6 +696,10 @@ class AgentMembershipViewSet(GenericViewSet):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        require_capacity(membership.company, "agents")
+        membership.refresh_from_db(fields=["status"])
+        if membership.status == AgentCompanyMembership.MembershipStatus.ACTIVE:
+            return Response(AgentMembershipSerializer(membership).data)
         membership.status = AgentCompanyMembership.MembershipStatus.ACTIVE
         membership.save(update_fields=["status"])
         return Response(AgentMembershipSerializer(membership).data)

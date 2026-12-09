@@ -7,13 +7,12 @@ from django.db.models import Sum
 from django.utils.timezone import now
 
 from apps.commissions.models import CategoryCommissionRate, CommissionEntry
+from apps.invoices.documents import invoice_line_presentation
 from apps.invoices.models import Invoice, InvoiceItem, InvoiceStatus, InvoiceType
-from apps.notifications.fcm_service import send_push
 from apps.notifications.models import (
     Notification,
     NotificationStatus,
 )
-from apps.notifications.tasks import send_push_notification_task
 from apps.products.models import VariantSize
 
 # Invoice statuses that mean the customer still owes money.
@@ -160,7 +159,7 @@ def generate_purchase_order(company, order):
     invoice = Invoice.objects.create(
         company=company,
         invoice_type=InvoiceType.PURCHASE_ORDER,
-        invoice_number=company.get_next_invoice_number(),
+        invoice_number=company.get_next_purchase_order_number(),
         order=order,
         customer=order.customer,
         status=InvoiceStatus.ISSUED,
@@ -185,10 +184,11 @@ def generate_purchase_order(company, order):
 
 def _create_invoice_items(invoice, order):
     """Snapshot the order's line items as invoice items."""
-    for item in get_order_items_with_category(order):
+    for position, item in enumerate(order.items.order_by("created_at", "pk")):
         InvoiceItem.objects.create(
             invoice=invoice,
             description=item.product_name,
+            presentation=invoice_line_presentation(item, position),
             hsn_code=item.hsn_code,
             quantity=item.quantity,
             unit_price=item.unit_price,
@@ -261,61 +261,30 @@ def send_order_notification(company, order, event_type, recipient):
     }
     subject, body = mapping.get(event_type, (event_type, event_type))
 
-    if recipient is not None and getattr(recipient, "role", None) == "agent":
-        recipient_user = recipient.user
-        recipient_phone = recipient.user.phone
-        recipient_email = recipient.user.email
-    else:
-        recipient_user = recipient
-        recipient_phone = ""
-        recipient_email = ""
-
     notification = Notification.objects.create(
         company=company,
-        recipient=recipient_user,
-        recipient_phone=recipient_phone,
-        recipient_email=recipient_email,
-        channel="whatsapp",
+        recipient=recipient,
+        recipient_phone=getattr(recipient, "phone", "") or "",
+        recipient_email=getattr(recipient, "email", "") or "",
+        channel="in_app",
         subject=subject,
         body=body,
-        status=NotificationStatus.QUEUED,
+        status=NotificationStatus.SENT,
+        sent_at=now(),
     )
 
-    # ─────────────────────────────────────────────────────────────
-    # PUSH NOTIFICATION: notify the agent's company admins when an
-    # order is submitted. Only admins/sub-admins of the same company
-    # who have registered an active FCM device receive the push.
-    # ─────────────────────────────────────────────────────────────
-    if event_type == "order_submitted" and getattr(settings, "NOTIFICATIONS_PUSH_ENABLED", True):
-        from apps.accounts.models import User as AccountsUser
+    if (
+        event_type == "order_submitted"
+        and order.agent_id
+        and getattr(settings, "NOTIFICATIONS_PUSH_ENABLED", True)
+    ):
+        from apps.notifications.tasks import queue_order_push
 
-        admin_users = (
-            AccountsUser.objects.filter(
-                company=company,
-                role__in=["admin", "subadmin"],
-                is_active=True,
-            )
-            .exclude(fcm_devices__isnull=True)
-            .distinct()
+        company_id = str(company.id)
+        order_id = str(order.id)
+        order_number = order.order_number
+        transaction.on_commit(
+            lambda: queue_order_push(company_id, order_id, order_number)
         )
-        tokens = list(
-            admin_users.exclude(fcm_devices__is_active=False)
-            .values_list("fcm_devices__fcm_token", flat=True)
-        )
-        tokens = [t for t in tokens if t]
-
-        if tokens:
-            data = {
-                "order_id": str(order.id),
-                "order_number": order.order_number,
-                "type": "order_submitted",
-                "status": order.status,
-                "total_amount": str(order.total_amount),
-            }
-            # Fire-and-forget via Celery; degrade gracefully if Celery is down.
-            try:
-                send_push_notification_task.delay(tokens, subject, body, data)
-            except Exception:  # pragma: no cover - push must never break a request
-                send_push(tokens, subject, body, data)
 
     return notification

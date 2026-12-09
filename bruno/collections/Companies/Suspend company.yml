@@ -26,7 +26,6 @@ http:
         "city": "",
         "state": "",
         "status": "pending",
-        "tally_enabled": false,
         "whatsapp_enabled": false,
         "setup_completed": false
       }
@@ -64,7 +63,6 @@ examples:
             "city": "",
             "state": "",
             "status": "pending",
-            "tally_enabled": false,
             "whatsapp_enabled": false,
             "setup_completed": false
           }
@@ -108,9 +106,6 @@ examples:
               "bank_ifsc": "",
               "bank_branch": "",
               "upi_id": "",
-              "tally_enabled": false,
-              "tally_url": "",
-              "tally_company": "",
               "whatsapp_enabled": false,
               "gst_verify_enabled": false,
               "status": "pending",
@@ -144,7 +139,6 @@ examples:
             "city": "",
             "state": "",
             "status": "pending",
-            "tally_enabled": false,
             "whatsapp_enabled": false,
             "setup_completed": false
           }
@@ -183,7 +177,6 @@ examples:
             "city": "",
             "state": "",
             "status": "pending",
-            "tally_enabled": false,
             "whatsapp_enabled": false,
             "setup_completed": false
           }

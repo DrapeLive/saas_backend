@@ -6,9 +6,11 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from apps.subscriptions.entitlements import require_feature, require_upload_capacity
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.permissions import IsAdminSubAdminOrAgent
 from apps.sub_admin.permissions import ModulePermission
+from apps.companies.models import Company
 from apps.orders import order_flow
 from apps.orders.exceptions import OrderFlowError
 from apps.orders.models import (
@@ -44,6 +46,7 @@ from apps.sub_admin.services import scope_order_queryset
 
 
 class OrderViewSet(GenericViewSet):
+    serializer_class = OrderDetailSerializer
     authentication_classes = (CustomJWTAuthentication,)
     permission_classes = (IsAdminSubAdminOrAgent,)
     permission_module = "orders"
@@ -108,7 +111,7 @@ class OrderViewSet(GenericViewSet):
         qs = (
             Order.objects.filter(company=company)
             .select_related("customer", "agent__user")
-            .prefetch_related("items")
+            .prefetch_related("items", "invoices")
             .order_by("-created_at")
         )
         qs = scope_order_queryset(request.user, qs)
@@ -163,35 +166,21 @@ class OrderViewSet(GenericViewSet):
 
     def retrieve(self, request, pk=None):
         company = self._get_company(request)
-        order = self._get_order(pk, company)
-        if not order:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        scoped_ids = set(
-            scope_order_queryset(request.user, Order.objects.all()).values_list(
-                "id", flat=True
-            )
-        )
-        if scoped_ids and order.id not in scoped_ids:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-
-        # Agents can only see their own orders
+        rows = scope_order_queryset(request.user, Order.objects.filter(pk=pk, company=company))
         if request.user.role == "agent":
-            agent_profile = getattr(request.user, "agent_profile", None)
-            if order.agent != agent_profile:
-                return Response(
-                    {"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND
-                )
-
-        # Re-fetch with nested relations scoped to company to prevent cross-company leak.
-        order_full = Order.objects.prefetch_related(
+            profile = getattr(request.user, "agent_profile", None)
+            rows = rows.filter(agent=profile) if profile else rows.none()
+        order_full = rows.select_related("customer", "agent__user", "approved_by").prefetch_related(
             Prefetch(
                 "items",
                 queryset=OrderItem.objects.select_related(
                     "variant_size__color_variant__product__size_chart"
                 ),
             ),
-            "status_history", "signature", "invoices"
-        ).get(pk=pk, company=company)
+            "status_history", "signature", "invoices",
+        ).first()
+        if not order_full:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(OrderDetailSerializer(order_full).data)
 
     # ─────────────────────────────────────────────────────────────
@@ -792,41 +781,35 @@ class OrderViewSet(GenericViewSet):
     # OFFLINE SYNC
     # POST /api/orders/sync/
     # ─────────────────────────────────────────────────────────────
-    @transaction.atomic
     def sync_offline(self, request):
-        """
-        Agent mobile app bulk-syncs orders created offline.
-        Each payload is persisted independently inside its own savepoint so a
-        single failure doesn't roll back the rest of the batch.
-        """
         company = self._get_company(request)
+        agent = self._get_agent(request)
+        if agent is None:
+            return Response({"detail": "Only agents can sync offline orders."}, status=403)
+        require_feature(company, "offline_mode_enabled", "Offline order sync")
         orders_data = request.data.get("orders", [])
         if not isinstance(orders_data, list):
-            return Response(
-                {"detail": "'orders' must be a list."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            return Response({"detail": "'orders' must be a list."}, status=400)
 
         synced, failed = [], []
-        for order_data in orders_data:
-            offline_ref = order_data.get("offline_ref")
-            try:
-                with transaction.atomic():
-                    _, error_response = self._create_order(
-                        company, request, {**order_data, "is_offline_order": True}
-                    )
-                if error_response is not None:
-                    failed.append(
-                        {
-                            "offline_ref": offline_ref,
-                            "error": str(error_response.data),
-                        }
-                    )
-                else:
-                    synced.append(offline_ref)
-            except Exception as e:  # noqa: BLE001 - isolate each offline item
-                failed.append({"offline_ref": offline_ref, "error": str(e)})
+        for row in orders_data:
+            offline_ref = row.get("offline_ref") if isinstance(row, dict) else None
+            if not isinstance(offline_ref, str) or not offline_ref.strip() or len(offline_ref) > 100:
+                failed.append({"offline_ref": offline_ref, "error": "A stable offline reference is required."})
+                continue
 
+            with transaction.atomic():
+                locked_company = Company.objects.select_for_update().get(pk=company.pk)
+                if Order.objects.filter(company=locked_company, agent=agent, offline_ref=offline_ref).exists():
+                    synced.append(offline_ref)
+                    continue
+                _, error_response = self._create_order(
+                    locked_company, request, {**row, "is_offline_order": True}
+                )
+                if error_response is None:
+                    synced.append(offline_ref)
+                else:
+                    failed.append({"offline_ref": offline_ref, "error": error_response.data})
         return Response({"synced": synced, "failed": failed})
 
     # ─────────────────────────────────────────────────────────────
@@ -851,6 +834,7 @@ class OrderViewSet(GenericViewSet):
             pass
         serializer = OrderSignatureSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        require_upload_capacity(company, serializer.validated_data)
         sig = serializer.save(order=order, captured_by=request.user)
         return Response(
             OrderSignatureSerializer(sig).data, status=status.HTTP_201_CREATED

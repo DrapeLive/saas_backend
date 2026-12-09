@@ -82,4 +82,4 @@ examples:
             "detail": ""
           }
 
-docs: Only non-Tally payments can be deleted. Returns 204.
+docs: Only locally recorded payments can be deleted. Returns 204.

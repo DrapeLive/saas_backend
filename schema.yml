@@ -3,7 +3,7 @@ info:
   title: Lable API
   version: 1.0.0
   description: |-
-    REST API for the Lable platform — a multi-tenant textile wholesale management suite covering customers, products, inventory, orders, dispatch, invoicing, payments, commissions and Tally sync.
+    REST API for the Lable platform — a multi-tenant textile wholesale management suite covering customers, products, inventory, orders, dispatch, invoicing, payments, commissions.
 
     ### Authentication
     All endpoints except **Authentication** (login / signup / refresh / password reset) require a bearer token:
@@ -197,7 +197,7 @@ paths:
                 $ref: '#/components/schemas/DetailResponse'
           description: Not found. The requested resource does not exist in the current
             company.
-  /api/admin/agents/{id}/adjustments:
+  /api/admin/agents/{id}/adjustments/:
     get:
       operationId: admin_agents_adjustments_list
       description: Commission entries marked as `adjusted` for one agent.
@@ -286,7 +286,7 @@ paths:
                 $ref: '#/components/schemas/DetailResponse'
           description: Not found. The requested resource does not exist in the current
             company.
-  /api/admin/agents/{id}/commission:
+  /api/admin/agents/{id}/commission/:
     get:
       operationId: admin_agents_commission_list
       summary: Agent commissions
@@ -335,7 +335,7 @@ paths:
     get:
       operationId: admin_agents_overview_retrieve_2
       description: Admin/sub-admin. Cards (credit balance, total paid YTD, pending
-        sync), recent transactions and the invoice tally placeholder for one agent.
+        sync), recent transactions for one agent.
       summary: Agent detail (All tab)
       parameters:
       - in: path
@@ -369,7 +369,65 @@ paths:
                 $ref: '#/components/schemas/DetailResponse'
           description: Not found. The requested resource does not exist in the current
             company.
-  /api/admin/agents/{id}/payouts:
+  /api/admin/agents/{id}/pay-commission/:
+    post:
+      operationId: admin_agents_pay_commission_create
+      description: Admin. Pays an agent's approved commission entries for a given
+        settlement month, marks them PAID, and creates/updates the monthly CommissionPayout
+        snapshot.
+      summary: Pay agent commission
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Agents
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentPayCommissionRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AgentPayCommissionRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AgentPayCommissionRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentPayCommissionResponse'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailResponse'
+          description: Bad request. Field/validation errors are flattened into a single
+            `detail` string.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailResponse'
+          description: Forbidden. The authenticated user is not allowed to perform
+            this action.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailResponse'
+          description: Not found. The requested resource does not exist in the current
+            company.
+  /api/admin/agents/{id}/payouts/:
     get:
       operationId: admin_agents_payouts_list
       summary: Agent payouts
@@ -966,6 +1024,44 @@ paths:
           description: Not found. The requested resource does not exist in the current
             company.
   /api/admin/company:
+    get:
+      operationId: admin_company_retrieve
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Company'
+          description: ''
+    put:
+      operationId: admin_company_update
+      tags:
+      - admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompanyUpdateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CompanyUpdateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CompanyUpdateRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyUpdate'
+          description: ''
     patch:
       operationId: admin_company_partial_update
       tags:
@@ -3465,6 +3561,27 @@ paths:
                 $ref: '#/components/schemas/DetailResponse'
           description: Not found. The requested resource does not exist in the current
             company.
+  /api/customers/gstin/{gstin}/:
+    get:
+      operationId: customers_gstin_retrieve
+      parameters:
+      - in: path
+        name: gstin
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9]+$
+        required: true
+      tags:
+      - customers
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+          description: ''
   /api/customers/import-confirm/:
     post:
       operationId: customers_import_confirm_create
@@ -4158,6 +4275,85 @@ paths:
                 $ref: '#/components/schemas/DetailResponse'
           description: Not found. The requested resource does not exist in the current
             company.
+  /api/notifications/devices/:
+    get:
+      operationId: notifications_devices_list
+      description: Lists the current user's registered FCM devices.
+      summary: List registered FCM devices
+      tags:
+      - Notifications
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FCMDeviceRegister'
+          description: ''
+  /api/notifications/devices/{id}/:
+    delete:
+      operationId: notifications_devices_destroy
+      description: Deactivates (soft-deletes) a registered FCM device.
+      summary: Deactivate an FCM device
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Notifications
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailResponse'
+          description: Not found. The requested resource does not exist in the current
+            company.
+  /api/notifications/devices/register/:
+    post:
+      operationId: notifications_devices_register_create
+      description: Registers the current user's Firebase Cloud Messaging device token
+        so they can receive push notifications.
+      summary: Register FCM device
+      tags:
+      - Notifications
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FCMDeviceRegisterRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/FCMDeviceRegisterRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FCMDeviceRegisterRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailResponse'
+          description: Success.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailResponse'
+          description: Bad request. Field/validation errors are flattened into a single
+            `detail` string.
   /api/notifications/retry/:
     post:
       operationId: notifications_retry_create
@@ -4245,27 +4441,49 @@ paths:
             this action.
   /api/orders/:
     get:
-      operationId: orders_retrieve
+      operationId: orders_list
       tags:
       - orders
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrderDetail'
+          description: ''
     post:
       operationId: orders_create
       description: Create an empty DRAFT order after the agent selects a customer.
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
       security:
       - jwtAuth: []
       responses:
         '201':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/{id}/:
     get:
-      operationId: orders_retrieve_2
+      operationId: orders_retrieve
       parameters:
       - in: path
         name: id
@@ -4279,7 +4497,11 @@ paths:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
     patch:
       operationId: orders_partial_update
       description: PATCH /api/orders/<pk>/ — update draft delivery/notes/discount.
@@ -4292,11 +4514,26 @@ paths:
         required: true
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedOrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedOrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedOrderDetailRequest'
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
     delete:
       operationId: orders_destroy
       description: DELETE /api/orders/<pk>/ — discard a draft and release stock.
@@ -4314,6 +4551,40 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/orders/{id}/add-item/:
+    post:
+      operationId: orders_add_item_create
+      description: POST /api/orders/<pk>/items/ — add a scanned size range to a draft.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/{id}/approve/:
     post:
       operationId: orders_approve_create
@@ -4326,14 +4597,64 @@ paths:
         required: true
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/{id}/cancel/:
     post:
       operationId: orders_cancel_create
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
+  /api/orders/{id}/continue/:
+    get:
+      operationId: orders_continue_retrieve
+      description: GET /api/orders/<pk>/continue/ — resume an unexpired draft.
       parameters:
       - in: path
         name: id
@@ -4347,7 +4668,11 @@ paths:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/{id}/items/:
     post:
       operationId: orders_items_create
@@ -4361,11 +4686,27 @@ paths:
         required: true
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/{id}/items/{item_id}/:
     patch:
       operationId: orders_items_partial_update
@@ -4385,11 +4726,26 @@ paths:
         required: true
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedOrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedOrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedOrderDetailRequest'
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
     delete:
       operationId: orders_items_destroy
       description: DELETE /api/orders/<pk>/items/<item_id>/ — remove a scan group.
@@ -4425,10 +4781,50 @@ paths:
         required: true
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
       security:
       - jwtAuth: []
       responses:
         '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
+  /api/orders/{id}/remove-item/{item_id}/:
+    delete:
+      operationId: orders_remove_item_destroy
+      description: DELETE /api/orders/<pk>/items/<item_id>/ — remove a scan group.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: path
+        name: item_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - orders
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
           description: No response body
   /api/orders/{id}/signature/:
     post:
@@ -4442,11 +4838,27 @@ paths:
         required: true
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/{id}/status/:
     post:
       operationId: orders_status_create
@@ -4459,11 +4871,27 @@ paths:
         required: true
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/{id}/submit/:
     post:
       operationId: orders_submit_create
@@ -4477,11 +4905,27 @@ paths:
         required: true
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/drafts/:
     get:
       operationId: orders_drafts_retrieve
@@ -4492,7 +4936,11 @@ paths:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/kanban/:
     get:
       operationId: orders_kanban_retrieve
@@ -4502,21 +4950,37 @@ paths:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/orders/sync/:
     post:
       operationId: orders_sync_create
-      description: |-
-        Agent mobile app bulk-syncs orders created offline.
-        Each payload is persisted independently inside its own savepoint so a
-        single failure doesn't roll back the rest of the batch.
       tags:
       - orders
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderDetailRequest'
+        required: true
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+          description: ''
   /api/outstanding/:
     get:
       operationId: outstanding_list
@@ -5043,6 +5507,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/ColorVariantDetail'
           description: ''
+    patch:
+      operationId: products_variants_partial_update
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: path
+        name: product_pk
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - products
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedColorVariantUpdateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedColorVariantUpdateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedColorVariantUpdateRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ColorVariantUpdate'
+          description: ''
     delete:
       operationId: products_variants_destroy
       parameters:
@@ -5479,6 +5980,164 @@ paths:
                 items:
                   $ref: '#/components/schemas/StockMovement'
           description: ''
+  /api/subscription-payments/:
+    get:
+      operationId: subscription_payments_list
+      tags:
+      - subscription-payments
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SubscriptionPaymentList'
+          description: ''
+    post:
+      operationId: subscription_payments_create
+      tags:
+      - subscription-payments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentCreateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentCreateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentCreateRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionPaymentCreate'
+          description: ''
+  /api/subscription-payments/{id}/:
+    get:
+      operationId: subscription_payments_retrieve
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - subscription-payments
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionPaymentDetail'
+          description: ''
+  /api/subscription-payments/{id}/confirm/:
+    post:
+      operationId: subscription_payments_confirm_create
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - subscription-payments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionPaymentStatus'
+          description: ''
+  /api/subscription-payments/{id}/fail/:
+    post:
+      operationId: subscription_payments_fail_create
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - subscription-payments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionPaymentStatus'
+          description: ''
+  /api/subscription-payments/{id}/refund/:
+    post:
+      operationId: subscription_payments_refund_create
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - subscription-payments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SubscriptionPaymentStatusRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionPaymentStatus'
+          description: ''
   /api/subscriptions/:
     get:
       operationId: subscriptions_list
@@ -5495,6 +6154,7 @@ paths:
           - cancelled
           - expired
           - grace
+          - pending_payment
           - suspended
           - trial
         description: Filter by subscription status.
@@ -5586,7 +6246,7 @@ paths:
   /api/subscriptions/{id}/cancel/:
     post:
       operationId: subscriptions_cancel_create
-      description: Immediately cancels the subscription and marks the company expired.
+      description: Cancels immediately or at the end of the current paid period.
       summary: Cancel subscription
       parameters:
       - in: path
@@ -5597,6 +6257,17 @@ paths:
         required: true
       tags:
       - Subscriptions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionCancelRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SubscriptionCancelRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SubscriptionCancelRequest'
       security:
       - jwtAuth: []
       responses:
@@ -5655,8 +6326,7 @@ paths:
   /api/subscriptions/{id}/extend/:
     post:
       operationId: subscriptions_extend_create
-      description: Manually extends `current_period_end` by N days (trials, goodwill,
-        support). Reactivates expired, grace or suspended subscriptions.
+      description: Extends an open trial, paid period or grace period.
       summary: Extend subscription period
       parameters:
       - in: path
@@ -5705,8 +6375,8 @@ paths:
   /api/subscriptions/{id}/reactivate/:
     post:
       operationId: subscriptions_reactivate_create
-      description: Restores a cancelled, expired, grace or suspended subscription
-        with a fresh billing period respecting the existing billing cycle.
+      description: Undoes scheduled cancellation or restores a subscription where
+        eligible. A paid period that has expired requires payment to resume.
       summary: Reactivate subscription
       parameters:
       - in: path
@@ -5743,9 +6413,8 @@ paths:
   /api/subscriptions/{id}/upgrade/:
     post:
       operationId: subscriptions_upgrade_create
-      description: Switches the subscription to another plan, recalculates `price_paid`
-        from the billing cycle and discount, sets a fresh billing period and marks
-        the company active.
+      description: Records a paid change for payment confirmation or applies the Free
+        plan immediately.
       summary: Upgrade or downgrade plan
       parameters:
       - in: path
@@ -6088,12 +6757,11 @@ paths:
                 items:
                   $ref: '#/components/schemas/SuperAdminDashboard'
           description: ''
-  /api/tally/ledger-mappings/:
+  /api/transports/:
     get:
-      operationId: tally_ledger_mappings_list
-      summary: List ledger mappings
+      operationId: transports_list
       tags:
-      - Tally Integration
+      - transports
       security:
       - jwtAuth: []
       responses:
@@ -6103,26 +6771,23 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/TallyLedgerMapping'
+                  $ref: '#/components/schemas/Transport'
           description: ''
     post:
-      operationId: tally_ledger_mappings_create
-      description: Idempotent mapping keyed on `(company, entity_type, entity_id)`.
-        Admin only.
-      summary: Create or update ledger mapping
+      operationId: transports_create
       tags:
-      - Tally Integration
+      - transports
       requestBody:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TallyLedgerMappingCreateUpdateRequest'
+              $ref: '#/components/schemas/TransportRequest'
           application/x-www-form-urlencoded:
             schema:
-              $ref: '#/components/schemas/TallyLedgerMappingCreateUpdateRequest'
+              $ref: '#/components/schemas/TransportRequest'
           multipart/form-data:
             schema:
-              $ref: '#/components/schemas/TallyLedgerMappingCreateUpdateRequest'
+              $ref: '#/components/schemas/TransportRequest'
         required: true
       security:
       - jwtAuth: []
@@ -6131,27 +6796,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TallyLedgerMapping'
+                $ref: '#/components/schemas/Transport'
           description: ''
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Bad request. Field/validation errors are flattened into a single
-            `detail` string.
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Forbidden. The authenticated user is not allowed to perform
-            this action.
-  /api/tally/ledger-mappings/{id}/:
-    delete:
-      operationId: tally_ledger_mappings_destroy
-      description: Returns 204.
-      summary: Delete ledger mapping
+  /api/transports/{id}/:
+    get:
+      operationId: transports_retrieve
       parameters:
       - in: path
         name: id
@@ -6160,238 +6809,63 @@ paths:
           format: uuid
         required: true
       tags:
-      - Tally Integration
+      - transports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transport'
+          description: ''
+    patch:
+      operationId: transports_partial_update
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - transports
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedTransportRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedTransportRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedTransportRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transport'
+          description: ''
+    delete:
+      operationId: transports_destroy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - transports
       security:
       - jwtAuth: []
       responses:
         '204':
           description: No response body
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Not found. The requested resource does not exist in the current
-            company.
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Forbidden. The authenticated user is not allowed to perform
-            this action.
-  /api/tally/logs/:
-    get:
-      operationId: tally_logs_list
-      description: Company-scoped sync ledger (latest 200 entries).
-      summary: List sync logs
-      parameters:
-      - in: query
-        name: direction
-        schema:
-          type: string
-          enum:
-          - pull
-          - push
-        description: Filter by sync direction.
-      - in: query
-        name: entity_type
-        schema:
-          type: string
-        description: Filter by entity type.
-      - in: query
-        name: status
-        schema:
-          type: string
-          enum:
-          - failed
-          - pending
-          - retry
-          - success
-        description: Filter by sync status.
-      tags:
-      - Tally Integration
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TallySyncLogList'
-          description: ''
-  /api/tally/logs/{id}/:
-    get:
-      operationId: tally_logs_retrieve
-      summary: Get sync log
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: string
-          format: uuid
-        required: true
-      tags:
-      - Tally Integration
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TallySyncLogDetail'
-          description: ''
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Not found. The requested resource does not exist in the current
-            company.
-  /api/tally/retry/:
-    post:
-      operationId: tally_retry_create
-      description: Re-queues one or more failed sync logs. Admin only.
-      summary: Retry failed syncs
-      tags:
-      - Tally Integration
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TallySyncRetryRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/TallySyncRetryRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/TallySyncRetryRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Success.
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Bad request. Field/validation errors are flattened into a single
-            `detail` string.
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Forbidden. The authenticated user is not allowed to perform
-            this action.
-  /api/tally/status/:
-    get:
-      operationId: tally_status_retrieve
-      summary: Sync health summary
-      tags:
-      - Tally Integration
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TallySyncStatusSummary'
-          description: ''
-  /api/tally/test-connection/:
-    post:
-      operationId: tally_test_connection_create
-      description: Pings the configured Tally HTTP gateway. Admin only.
-      summary: Test Tally connection
-      tags:
-      - Tally Integration
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TallyConnectionTestRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/TallyConnectionTestRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/TallyConnectionTestRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Success.
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Bad request. Field/validation errors are flattened into a single
-            `detail` string.
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Forbidden. The authenticated user is not allowed to perform
-            this action.
-  /api/tally/trigger/:
-    post:
-      operationId: tally_trigger_create
-      description: Manually queues a Tally sync for an entity. Admin only.
-      summary: Trigger sync
-      tags:
-      - Tally Integration
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TallySyncTriggerRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/TallySyncTriggerRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/TallySyncTriggerRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Success.
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Bad request. Field/validation errors are flattened into a single
-            `detail` string.
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetailResponse'
-          description: Forbidden. The authenticated user is not allowed to perform
-            this action.
 components:
   schemas:
     ActivityEntry:
@@ -6492,15 +6966,12 @@ components:
           pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
         receivables_ageing:
           $ref: '#/components/schemas/ReceivablesAgeing'
-        tally_sync:
-          $ref: '#/components/schemas/TallySync'
       required:
       - orders_pending
       - outstanding_total
       - overdue_total
       - receivables_ageing
       - sales_total
-      - tally_sync
     AgentAdjustment:
       type: object
       properties:
@@ -7033,8 +7504,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AgentTransaction'
-        invoice_tally:
-          nullable: true
       required:
       - agent_id
       - agent_name
@@ -7059,6 +7528,50 @@ components:
       - active_agents
       - paid_payout_amount
       - pending_payout_amount
+    AgentPayCommissionRequest:
+      type: object
+      description: Request to pay an agent's approved commission for a settlement
+        month.
+      properties:
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
+        notes:
+          type: string
+        settlement_month:
+          type: string
+          format: date
+          description: First day of the settlement month (YYYY-MM-01).
+      required:
+      - amount
+      - settlement_month
+    AgentPayCommissionResponse:
+      type: object
+      description: Confirmation that an agent commission was paid.
+      properties:
+        detail:
+          type: string
+        total_paid:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
+        agent_id:
+          type: string
+          format: uuid
+        settlement_month:
+          type: string
+          format: date
+        payout_id:
+          type: string
+          format: uuid
+          nullable: true
+      required:
+      - agent_id
+      - detail
+      - payout_id
+      - settlement_month
+      - total_paid
     AgentPayout:
       type: object
       properties:
@@ -7075,8 +7588,9 @@ components:
           pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
         entries_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         paid_at:
           type: string
           format: date-time
@@ -7437,6 +7951,9 @@ components:
         * `monthly` - Monthly
         * `yearly` - Yearly
         * `trial` - Trial
+    BlankEnum:
+      enum:
+      - ''
     Broadcast:
       type: object
       properties:
@@ -7575,8 +8092,9 @@ components:
           maxLength: 10
         display_order:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         default_commission_pct:
           type: string
           format: decimal
@@ -7608,8 +8126,9 @@ components:
           maxLength: 10
         display_order:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         default_commission_pct:
           type: string
           format: decimal
@@ -7631,8 +8150,9 @@ components:
           maxLength: 10
         display_order:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         default_commission_pct:
           type: string
           format: decimal
@@ -7657,8 +8177,9 @@ components:
           maxLength: 10
         display_order:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         default_commission_pct:
           type: string
           format: decimal
@@ -7773,6 +8294,25 @@ components:
       - color_name
       - id
       - total_stock
+    ColorVariantUpdate:
+      type: object
+      description: |-
+        PATCH support for an existing color variant.
+
+        Sizes are managed through stock adjustments; this endpoint updates the
+        variant's identity and image without deleting/recreating the variant.
+      properties:
+        color_name:
+          type: string
+          maxLength: 100
+        image:
+          type: string
+          format: uri
+          nullable: true
+        is_primary:
+          type: boolean
+      required:
+      - color_name
     CommissionEntryDetail:
       type: object
       properties:
@@ -7896,33 +8436,23 @@ components:
       properties:
         status:
           $ref: '#/components/schemas/CommissionEntryStatusEnum'
-        dispute_reason:
-          type: string
         adjustment_notes:
           type: string
       required:
       - status
     CommissionEntryStatusEnum:
       enum:
-      - pending
-      - approved
+      - not_paid
       - paid
-      - disputed
-      - adjusted
       type: string
       description: |-
-        * `pending` - Pending
-        * `approved` - Approved
+        * `not_paid` - Not Paid
         * `paid` - Paid
-        * `disputed` - Disputed
-        * `adjusted` - Adjusted
     CommissionEntryStatusRequest:
       type: object
       properties:
         status:
           $ref: '#/components/schemas/CommissionEntryStatusEnum'
-        dispute_reason:
-          type: string
         adjustment_notes:
           type: string
       required:
@@ -7973,6 +8503,139 @@ components:
         * `call` - Phone Call
         * `visit` - Visit
         * `sms` - SMS
+    Company:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        name:
+          type: string
+          maxLength: 200
+        slug:
+          type: string
+          maxLength: 200
+        logo:
+          type: string
+          format: uri
+          nullable: true
+        tagline:
+          type: string
+          maxLength: 200
+        gstin:
+          type: string
+          nullable: true
+          maxLength: 15
+        gstin_verified:
+          type: boolean
+        gstin_legal_name:
+          type: string
+          maxLength: 200
+        pan:
+          type: string
+          maxLength: 10
+        address_line1:
+          type: string
+          maxLength: 255
+        address_line2:
+          type: string
+          maxLength: 255
+        city:
+          type: string
+          maxLength: 100
+        state:
+          type: string
+          maxLength: 100
+        pincode:
+          type: string
+          maxLength: 10
+        country:
+          type: string
+          maxLength: 100
+        contact_email:
+          type: string
+          format: email
+          maxLength: 254
+        contact_phone:
+          type: string
+          maxLength: 15
+        website:
+          oneOf:
+          - type: string
+            format: uri
+            maxLength: 200
+          - type: string
+            maxLength: 0
+        invoice_prefix:
+          type: string
+          maxLength: 10
+        po_prefix:
+          type: string
+          maxLength: 10
+        invoice_counter:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        po_counter:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        financial_year_start:
+          type: string
+          format: date
+          nullable: true
+        bank_name:
+          type: string
+          maxLength: 100
+        bank_account:
+          type: string
+          maxLength: 20
+        bank_ifsc:
+          type: string
+          maxLength: 11
+        bank_branch:
+          type: string
+          maxLength: 100
+        upi_id:
+          type: string
+          maxLength: 50
+        whatsapp_enabled:
+          type: boolean
+        gst_verify_enabled:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/CompanyStatusEnum'
+        setup_completed:
+          type: boolean
+        subscription:
+          allOf:
+          - $ref: '#/components/schemas/SubscriptionInline'
+          readOnly: true
+        settings:
+          allOf:
+          - $ref: '#/components/schemas/CompanySettings'
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - contact_email
+      - contact_phone
+      - created_at
+      - id
+      - name
+      - settings
+      - slug
+      - subscription
+      - updated_at
     CompanyList:
       type: object
       properties:
@@ -8025,8 +8688,6 @@ components:
           type: string
           format: date
           readOnly: true
-        tally_enabled:
-          type: boolean
         whatsapp_enabled:
           type: boolean
         setup_completed:
@@ -8089,8 +8750,6 @@ components:
           maxLength: 100
         status:
           $ref: '#/components/schemas/CompanyStatusEnum'
-        tally_enabled:
-          type: boolean
         whatsapp_enabled:
           type: boolean
         setup_completed:
@@ -8109,8 +8768,9 @@ components:
           type: boolean
         low_stock_threshold:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         credit_block_on_exceed:
           type: boolean
         notify_order_whatsapp:
@@ -8125,8 +8785,9 @@ components:
           maxLength: 20
         commission_pay_day:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         default_gst_rate:
           type: string
           format: decimal
@@ -8146,8 +8807,9 @@ components:
           type: boolean
         low_stock_threshold:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         credit_block_on_exceed:
           type: boolean
         notify_order_whatsapp:
@@ -8162,8 +8824,9 @@ components:
           maxLength: 20
         commission_pay_day:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         default_gst_rate:
           type: string
           format: decimal
@@ -8331,19 +8994,95 @@ components:
         upi_id:
           type: string
           maxLength: 50
-        tally_enabled:
+        whatsapp_enabled:
           type: boolean
-        tally_url:
-          description: Tally HTTP gateway URL
+        gst_verify_enabled:
+          type: boolean
+        setup_completed:
+          type: boolean
+      required:
+      - contact_email
+      - contact_phone
+      - name
+    CompanyUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        logo:
+          type: string
+          format: binary
+          nullable: true
+        tagline:
+          type: string
+          maxLength: 200
+        contact_email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 254
+        contact_phone:
+          type: string
+          minLength: 1
+          maxLength: 15
+        website:
           oneOf:
           - type: string
             format: uri
             maxLength: 200
           - type: string
             maxLength: 0
-        tally_company:
+        pan:
           type: string
-          maxLength: 200
+          maxLength: 10
+        gstin:
+          type: string
+          nullable: true
+          maxLength: 15
+        address_line1:
+          type: string
+          maxLength: 255
+        address_line2:
+          type: string
+          maxLength: 255
+        city:
+          type: string
+          maxLength: 100
+        state:
+          type: string
+          maxLength: 100
+        pincode:
+          type: string
+          maxLength: 10
+        country:
+          type: string
+          minLength: 1
+          maxLength: 100
+        invoice_prefix:
+          type: string
+          minLength: 1
+          maxLength: 10
+        po_prefix:
+          type: string
+          minLength: 1
+          maxLength: 10
+        bank_name:
+          type: string
+          maxLength: 100
+        bank_account:
+          type: string
+          maxLength: 20
+        bank_ifsc:
+          type: string
+          maxLength: 11
+        bank_branch:
+          type: string
+          maxLength: 100
+        upi_id:
+          type: string
+          maxLength: 50
         whatsapp_enabled:
           type: boolean
         gst_verify_enabled:
@@ -8493,8 +9232,9 @@ components:
           type: boolean
         payment_terms_days:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         auto_block_on_exceed:
           type: boolean
         total_outstanding:
@@ -8640,8 +9380,9 @@ components:
           pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
         payment_terms_days:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         auto_block_on_exceed:
           type: boolean
         status:
@@ -8759,16 +9500,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RecentOrder'
-        tally_sync_status:
-          type: object
-          additionalProperties:
-            type: integer
       required:
       - avg_order_value
       - lifetime_value
       - pending_orders
       - recent_orders
-      - tally_sync_status
     CustomerOutstanding:
       type: object
       properties:
@@ -9012,8 +9748,9 @@ components:
           type: boolean
         payment_terms_days:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         auto_block_on_exceed:
           type: boolean
         status:
@@ -9112,46 +9849,26 @@ components:
         order:
           type: string
           format: uuid
-        lr_number:
-          type: string
-          maxLength: 50
         transport_name:
           type: string
           maxLength: 200
-        vehicle_number:
+        lr_number:
           type: string
-          maxLength: 20
-        driver_contact:
-          type: string
-          maxLength: 15
-        dispatch_date:
-          type: string
-          format: date
-        expected_delivery:
-          type: string
-          format: date
-          nullable: true
+          maxLength: 50
         eway_bill_no:
           type: string
           maxLength: 20
         boxes_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         weight_kg:
           type: string
           format: decimal
           pattern: ^-?\d{0,6}(?:\.\d{0,2})?$
           nullable: true
-        tracking_url:
-          oneOf:
-          - type: string
-            format: uri
-            maxLength: 200
-          - type: string
-            maxLength: 0
       required:
-      - dispatch_date
       - order
     DispatchCreateRequest:
       type: object
@@ -9159,46 +9876,31 @@ components:
         order:
           type: string
           format: uuid
-        lr_number:
+        transport_id:
           type: string
-          maxLength: 50
+          format: uuid
+          writeOnly: true
+          nullable: true
         transport_name:
           type: string
           maxLength: 200
-        vehicle_number:
+        lr_number:
           type: string
-          maxLength: 20
-        driver_contact:
-          type: string
-          maxLength: 15
-        dispatch_date:
-          type: string
-          format: date
-        expected_delivery:
-          type: string
-          format: date
-          nullable: true
+          maxLength: 50
         eway_bill_no:
           type: string
           maxLength: 20
         boxes_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         weight_kg:
           type: string
           format: decimal
           pattern: ^-?\d{0,6}(?:\.\d{0,2})?$
           nullable: true
-        tracking_url:
-          oneOf:
-          - type: string
-            format: uri
-            maxLength: 200
-          - type: string
-            maxLength: 0
       required:
-      - dispatch_date
       - order
     DispatchDetail:
       type: object
@@ -9216,12 +9918,16 @@ components:
         customer_name:
           type: string
           readOnly: true
-        lr_number:
+        transport:
           type: string
-          maxLength: 50
+          format: uuid
+          nullable: true
         transport_name:
           type: string
           maxLength: 200
+        lr_number:
+          type: string
+          maxLength: 50
         vehicle_number:
           type: string
           maxLength: 20
@@ -9251,8 +9957,9 @@ components:
           maxLength: 20
         boxes_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         weight_kg:
           type: string
           format: decimal
@@ -9272,7 +9979,6 @@ components:
       required:
       - created_at
       - customer_name
-      - dispatch_date
       - dispatched_by_name
       - id
       - order
@@ -9316,14 +10022,14 @@ components:
           maxLength: 20
         boxes_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         dispatched_by_name:
           type: string
           readOnly: true
       required:
       - customer_name
-      - dispatch_date
       - dispatched_by_name
       - id
       - order
@@ -9364,8 +10070,9 @@ components:
           maxLength: 20
         boxes_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         weight_kg:
           type: string
           format: decimal
@@ -9385,20 +10092,42 @@ components:
         * `aadhar` - Aadhar Card
         * `trade_lic` - Trade License
         * `other` - Other
-    EntityTypeEnum:
-      enum:
-      - invoice
-      - payment
-      - product
-      - ledger
-      - all
-      type: string
-      description: |-
-        * `invoice` - invoice
-        * `payment` - payment
-        * `product` - product
-        * `ledger` - ledger
-        * `all` - all
+    FCMDeviceRegister:
+      type: object
+      description: Register a Firebase Cloud Messaging device for push notifications.
+      properties:
+        device_id:
+          type: string
+          maxLength: 200
+        fcm_token:
+          type: string
+          maxLength: 500
+        platform:
+          allOf:
+          - $ref: '#/components/schemas/PlatformEnum'
+          default: android
+      required:
+      - device_id
+      - fcm_token
+    FCMDeviceRegisterRequest:
+      type: object
+      description: Register a Firebase Cloud Messaging device for push notifications.
+      properties:
+        device_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        fcm_token:
+          type: string
+          minLength: 1
+          maxLength: 500
+        platform:
+          allOf:
+          - $ref: '#/components/schemas/PlatformEnum'
+          default: android
+      required:
+      - device_id
+      - fcm_token
     GSTReportRow:
       type: object
       properties:
@@ -9641,6 +10370,19 @@ components:
         invoice_number:
           type: string
           maxLength: 30
+        seller_name:
+          type: string
+          readOnly: true
+        order_number:
+          type: string
+          readOnly: true
+          default: ''
+        document_rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          readOnly: true
         order:
           type: string
           format: uuid
@@ -9731,11 +10473,14 @@ components:
       - customer_gstin
       - customer_name
       - days_overdue
+      - document_rows
       - id
       - invoice_date
       - invoice_number
       - invoice_type
       - items
+      - order_number
+      - seller_name
       - subtotal
       - taxable_amount
       - total_amount
@@ -9755,8 +10500,9 @@ components:
           maxLength: 10
         quantity:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         unit_price:
           type: string
           format: decimal
@@ -9800,8 +10546,9 @@ components:
           maxLength: 10
         quantity:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         unit_price:
           type: string
           format: decimal
@@ -9969,7 +10716,6 @@ components:
       - commissions
       - agents
       - reports
-      - tally_sync
       - settings
       type: string
       description: |-
@@ -9984,7 +10730,6 @@ components:
         * `commissions` - Commissions
         * `agents` - Agents
         * `reports` - Reports
-        * `tally_sync` - Tally Sync
         * `settings` - Settings
     NotificationChannelEnum:
       enum:
@@ -10060,8 +10805,9 @@ components:
           type: string
         retry_count:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         created_at:
           type: string
           format: date-time
@@ -10117,8 +10863,9 @@ components:
           nullable: true
         retry_count:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         created_at:
           type: string
           format: date-time
@@ -10295,6 +11042,479 @@ components:
       - created_at
       - event_type
       - id
+    OrderDetail:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        order_number:
+          type: string
+          maxLength: 30
+        customer:
+          type: string
+          format: uuid
+        customer_details:
+          allOf:
+          - $ref: '#/components/schemas/Customer'
+          readOnly: true
+        agent:
+          type: string
+          format: uuid
+          nullable: true
+        agent_details:
+          allOf:
+          - $ref: '#/components/schemas/AgentUser'
+          readOnly: true
+        status:
+          $ref: '#/components/schemas/OrderStatusEnum'
+        packing_status:
+          allOf:
+          - $ref: '#/components/schemas/PackingStatusEnum'
+          readOnly: true
+          description: |-
+            Order-level packing state, auto-derived from its items: unpacked | partially_packed | packed.
+
+            * `unpacked` - Unpacked
+            * `partially_packed` - Partially Packed
+            * `packed` - Packed
+        draft_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        seconds_until_expiry:
+          type: integer
+          nullable: true
+          readOnly: true
+        subtotal:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        discount_pct:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
+        discount_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
+        taxable_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        cgst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        sgst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        igst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        total_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        is_interstate:
+          type: boolean
+        delivery_address_line1:
+          type: string
+          maxLength: 255
+        delivery_address_line2:
+          type: string
+          maxLength: 255
+        delivery_city:
+          type: string
+          maxLength: 100
+        delivery_state:
+          type: string
+          maxLength: 100
+        delivery_pincode:
+          type: string
+          maxLength: 10
+        expected_delivery_date:
+          type: string
+          format: date
+          nullable: true
+        order_notes:
+          type: string
+        internal_notes:
+          type: string
+        requires_approval:
+          type: boolean
+        approved_by_name:
+          type: string
+          readOnly: true
+        approved_at:
+          type: string
+          format: date-time
+          nullable: true
+        rejection_reason:
+          type: string
+        is_offline_order:
+          type: boolean
+        offline_created_at:
+          type: string
+          format: date-time
+          nullable: true
+        sync_status:
+          type: string
+          maxLength: 20
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        dispatched_at:
+          type: string
+          format: date-time
+          nullable: true
+        delivered_at:
+          type: string
+          format: date-time
+          nullable: true
+        cancelled_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+          readOnly: true
+        status_history:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderStatusHistory'
+          readOnly: true
+        signature:
+          allOf:
+          - $ref: '#/components/schemas/OrderSignature'
+          readOnly: true
+        invoices:
+          type: string
+          readOnly: true
+      required:
+      - agent_details
+      - approved_by_name
+      - created_at
+      - customer
+      - customer_details
+      - id
+      - invoices
+      - items
+      - packing_status
+      - seconds_until_expiry
+      - signature
+      - status_history
+      - updated_at
+    OrderDetailRequest:
+      type: object
+      properties:
+        order_number:
+          type: string
+          maxLength: 30
+        customer:
+          type: string
+          format: uuid
+        agent:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          $ref: '#/components/schemas/OrderStatusEnum'
+        draft_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        subtotal:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        discount_pct:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
+        discount_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
+        taxable_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        cgst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        sgst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        igst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        total_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        is_interstate:
+          type: boolean
+        delivery_address_line1:
+          type: string
+          maxLength: 255
+        delivery_address_line2:
+          type: string
+          maxLength: 255
+        delivery_city:
+          type: string
+          maxLength: 100
+        delivery_state:
+          type: string
+          maxLength: 100
+        delivery_pincode:
+          type: string
+          maxLength: 10
+        expected_delivery_date:
+          type: string
+          format: date
+          nullable: true
+        order_notes:
+          type: string
+        internal_notes:
+          type: string
+        requires_approval:
+          type: boolean
+        approved_at:
+          type: string
+          format: date-time
+          nullable: true
+        rejection_reason:
+          type: string
+        is_offline_order:
+          type: boolean
+        offline_created_at:
+          type: string
+          format: date-time
+          nullable: true
+        sync_status:
+          type: string
+          minLength: 1
+          maxLength: 20
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        dispatched_at:
+          type: string
+          format: date-time
+          nullable: true
+        delivered_at:
+          type: string
+          format: date-time
+          nullable: true
+        cancelled_at:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - customer
+    OrderItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        group_id:
+          type: string
+          format: uuid
+          readOnly: true
+        size_range:
+          type: string
+          maxLength: 50
+        variant_size:
+          type: string
+          format: uuid
+        product_id:
+          type: string
+          format: uuid
+          readOnly: true
+        color_variant_id:
+          type: string
+          format: uuid
+          readOnly: true
+        variant_details:
+          allOf:
+          - $ref: '#/components/schemas/VariantSize'
+          readOnly: true
+        size_chart:
+          allOf:
+          - $ref: '#/components/schemas/SizeChart'
+          readOnly: true
+        product_name:
+          type: string
+          maxLength: 200
+        color_name:
+          type: string
+          maxLength: 100
+        size:
+          type: string
+          maxLength: 20
+        sku:
+          type: string
+          maxLength: 60
+        hsn_code:
+          type: string
+          maxLength: 10
+        unit_price:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        quantity:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        packed_quantity:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+          description: Quantity actually packed. May be less than ordered quantity.
+        pending_qty:
+          type: integer
+          readOnly: true
+          description: Ordered quantity minus packed quantity.
+        packing_status:
+          allOf:
+          - $ref: '#/components/schemas/PackingStatusEnum'
+          readOnly: true
+          description: |-
+            Derived: unpacked | partially_packed | packed.
+
+            * `unpacked` - Unpacked
+            * `partially_packed` - Partially Packed
+            * `packed` - Packed
+        discount_pct:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
+        line_total:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
+        gst_rate:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
+        gst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        image_url:
+          type: string
+          nullable: true
+          readOnly: true
+          description: Absolute URL of the ordered color variant's product image.
+      required:
+      - color_name
+      - color_variant_id
+      - group_id
+      - id
+      - image_url
+      - line_total
+      - packing_status
+      - pending_qty
+      - product_id
+      - product_name
+      - quantity
+      - size
+      - size_chart
+      - sku
+      - unit_price
+      - variant_details
+      - variant_size
+    OrderItemRequest:
+      type: object
+      properties:
+        size_range:
+          type: string
+          maxLength: 50
+        variant_size:
+          type: string
+          format: uuid
+        product_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        color_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        size:
+          type: string
+          minLength: 1
+          maxLength: 20
+        sku:
+          type: string
+          minLength: 1
+          maxLength: 60
+        hsn_code:
+          type: string
+          maxLength: 10
+        unit_price:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        quantity:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        packed_quantity:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+          description: Quantity actually packed. May be less than ordered quantity.
+        discount_pct:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
+        line_total:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
+        gst_rate:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
+        gst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+      required:
+      - color_name
+      - line_total
+      - product_name
+      - quantity
+      - size
+      - sku
+      - unit_price
+      - variant_size
     OrderReportRow:
       type: object
       properties:
@@ -10348,6 +11568,94 @@ components:
       - subtotal
       - total_amount
       - total_quantity
+    OrderSignature:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        signature_image:
+          type: string
+          format: uri
+        captured_at:
+          type: string
+          format: date-time
+          readOnly: true
+        captured_by_name:
+          type: string
+          readOnly: true
+      required:
+      - captured_at
+      - captured_by_name
+      - id
+      - signature_image
+    OrderSignatureRequest:
+      type: object
+      properties:
+        signature_image:
+          type: string
+          format: binary
+      required:
+      - signature_image
+    OrderStatusEnum:
+      enum:
+      - draft
+      - submitted
+      - processing
+      - packed
+      - dispatched
+      - delivered
+      - cancelled
+      type: string
+      description: |-
+        * `draft` - Draft
+        * `submitted` - Submitted
+        * `processing` - Processing
+        * `packed` - Packed
+        * `dispatched` - Dispatched
+        * `delivered` - Delivered
+        * `cancelled` - Cancelled
+    OrderStatusHistory:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        from_status:
+          oneOf:
+          - $ref: '#/components/schemas/OrderStatusEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        to_status:
+          $ref: '#/components/schemas/OrderStatusEnum'
+        changed_by_name:
+          type: string
+          readOnly: true
+        notes:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - changed_by_name
+      - created_at
+      - id
+      - to_status
+    OrderStatusHistoryRequest:
+      type: object
+      properties:
+        from_status:
+          oneOf:
+          - $ref: '#/components/schemas/OrderStatusEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        to_status:
+          $ref: '#/components/schemas/OrderStatusEnum'
+        notes:
+          type: string
+      required:
+      - to_status
     OutstandingAging:
       type: object
       properties:
@@ -10415,6 +11723,16 @@ components:
       required:
       - buckets
       - total_outstanding
+    PackingStatusEnum:
+      enum:
+      - unpacked
+      - partially_packed
+      - packed
+      type: string
+      description: |-
+        * `unpacked` - Unpacked
+        * `partially_packed` - Partially Packed
+        * `packed` - Packed
     PaginatedAgentAdjustmentList:
       type: object
       required:
@@ -10904,14 +12222,33 @@ components:
           maxLength: 10
         display_order:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         default_commission_pct:
           type: string
           format: decimal
           pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
           nullable: true
           description: e.g., Mens=2%, Kids=3%, Ladies=4%
+    PatchedColorVariantUpdateRequest:
+      type: object
+      description: |-
+        PATCH support for an existing color variant.
+
+        Sizes are managed through stock adjustments; this endpoint updates the
+        variant's identity and image without deleting/recreating the variant.
+      properties:
+        color_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        image:
+          type: string
+          format: binary
+          nullable: true
+        is_primary:
+          type: boolean
     PatchedCompanySettingsRequest:
       type: object
       properties:
@@ -10921,8 +12258,9 @@ components:
           type: boolean
         low_stock_threshold:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         credit_block_on_exceed:
           type: boolean
         notify_order_whatsapp:
@@ -10938,8 +12276,9 @@ components:
           maxLength: 20
         commission_pay_day:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         default_gst_rate:
           type: string
           format: decimal
@@ -11025,19 +12364,6 @@ components:
         upi_id:
           type: string
           maxLength: 50
-        tally_enabled:
-          type: boolean
-        tally_url:
-          description: Tally HTTP gateway URL
-          oneOf:
-          - type: string
-            format: uri
-            maxLength: 200
-          - type: string
-            maxLength: 0
-        tally_company:
-          type: string
-          maxLength: 200
         whatsapp_enabled:
           type: boolean
         gst_verify_enabled:
@@ -11119,8 +12445,9 @@ components:
           pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
         payment_terms_days:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         auto_block_on_exceed:
           type: boolean
         status:
@@ -11161,8 +12488,9 @@ components:
           maxLength: 20
         boxes_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         weight_kg:
           type: string
           format: decimal
@@ -11186,6 +12514,116 @@ components:
           maxLength: 100
         is_active:
           type: boolean
+    PatchedOrderDetailRequest:
+      type: object
+      properties:
+        order_number:
+          type: string
+          maxLength: 30
+        customer:
+          type: string
+          format: uuid
+        agent:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          $ref: '#/components/schemas/OrderStatusEnum'
+        draft_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        subtotal:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        discount_pct:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
+        discount_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
+        taxable_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        cgst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        sgst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        igst_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        total_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        is_interstate:
+          type: boolean
+        delivery_address_line1:
+          type: string
+          maxLength: 255
+        delivery_address_line2:
+          type: string
+          maxLength: 255
+        delivery_city:
+          type: string
+          maxLength: 100
+        delivery_state:
+          type: string
+          maxLength: 100
+        delivery_pincode:
+          type: string
+          maxLength: 10
+        expected_delivery_date:
+          type: string
+          format: date
+          nullable: true
+        order_notes:
+          type: string
+        internal_notes:
+          type: string
+        requires_approval:
+          type: boolean
+        approved_at:
+          type: string
+          format: date-time
+          nullable: true
+        rejection_reason:
+          type: string
+        is_offline_order:
+          type: boolean
+        offline_created_at:
+          type: string
+          format: date-time
+          nullable: true
+        sync_status:
+          type: string
+          minLength: 1
+          maxLength: 20
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        dispatched_at:
+          type: string
+          format: date-time
+          nullable: true
+        delivered_at:
+          type: string
+          format: date-time
+          nullable: true
+        cancelled_at:
+          type: string
+          format: date-time
+          nullable: true
     PatchedPermissionRequest:
       type: object
       properties:
@@ -11222,35 +12660,39 @@ components:
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
         trial_days:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         max_agents:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited (Enterprise)
         max_customers:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         max_products:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         max_orders_per_month:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         storage_gb:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: Storage in GB for product images and documents
-        tally_sync_enabled:
-          type: boolean
         whatsapp_enabled:
           type: boolean
         gst_verify_enabled:
@@ -11269,8 +12711,9 @@ components:
           type: boolean
         display_order:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
     PatchedProductUpdateRequest:
       type: object
       properties:
@@ -11296,8 +12739,6 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
-        status:
-          $ref: '#/components/schemas/ProductStatusEnum'
     PatchedRoleTemplateUpdateRequest:
       type: object
       properties:
@@ -11314,6 +12755,12 @@ components:
           minimum: 0
         is_default:
           type: boolean
+        permissions:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          writeOnly: true
         permission_ids:
           type: array
           items:
@@ -11429,6 +12876,30 @@ components:
           type: string
           format: uuid
           nullable: true
+        permissions:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          writeOnly: true
+        is_active:
+          type: boolean
+    PatchedTransportRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        tracking_url:
+          oneOf:
+          - type: string
+            format: uri
+            maxLength: 200
+          - type: string
+            maxLength: 0
+        is_active:
+          type: boolean
     PatchedUserAdminRequest:
       type: object
       properties:
@@ -11576,11 +13047,8 @@ components:
           nullable: true
         notes:
           type: string
-        is_from_tally:
+        is_imported:
           type: boolean
-        tally_ref:
-          type: string
-          maxLength: 100
         recorded_by_name:
           type: string
           readOnly: true
@@ -11618,13 +13086,10 @@ components:
           pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
         type:
           type: string
-        tally_sync_status:
-          $ref: '#/components/schemas/TallySyncStatusEnum'
       required:
       - amount
       - date
       - id
-      - tally_sync_status
     PaymentList:
       type: object
       properties:
@@ -11660,7 +13125,7 @@ components:
         reference_no:
           type: string
           maxLength: 100
-        is_from_tally:
+        is_imported:
           type: boolean
         recorded_by_name:
           type: string
@@ -11779,35 +13244,39 @@ components:
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
         trial_days:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         max_agents:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited (Enterprise)
         max_customers:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         max_products:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         max_orders_per_month:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         storage_gb:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: Storage in GB for product images and documents
-        tally_sync_enabled:
-          type: boolean
         whatsapp_enabled:
           type: boolean
         gst_verify_enabled:
@@ -11826,8 +13295,9 @@ components:
           type: boolean
         display_order:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
       required:
       - monthly_price
       - name
@@ -11857,35 +13327,39 @@ components:
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
         trial_days:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         max_agents:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited (Enterprise)
         max_customers:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         max_products:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         max_orders_per_month:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0 = unlimited
         storage_gb:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: Storage in GB for product images and documents
-        tally_sync_enabled:
-          type: boolean
         whatsapp_enabled:
           type: boolean
         gst_verify_enabled:
@@ -11904,8 +13378,9 @@ components:
           type: boolean
         display_order:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         active_subscription_count:
           type: integer
           readOnly: true
@@ -11948,6 +13423,14 @@ components:
       - is_active
       - name
       - tier
+    PlatformEnum:
+      enum:
+      - android
+      - ios
+      type: string
+      description: |-
+        * `android` - android
+        * `ios` - ios
     ProductCreate:
       type: object
       properties:
@@ -11972,8 +13455,16 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
-        status:
-          $ref: '#/components/schemas/ProductStatusEnum'
+        minimum_order_qty:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        order_in_multiples:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
         color_variants:
           type: array
           items:
@@ -12006,8 +13497,16 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
-        status:
-          $ref: '#/components/schemas/ProductStatusEnum'
+        minimum_order_qty:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        order_in_multiples:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
         color_variants:
           type: array
           items:
@@ -12051,13 +13550,12 @@ components:
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
         total_stock:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         available_stock:
           type: integer
           readOnly: true
-        status:
-          $ref: '#/components/schemas/ProductStatusEnum'
         color_variants:
           type: array
           items:
@@ -12117,13 +13615,12 @@ components:
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
         total_stock:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         available_stock:
           type: integer
           readOnly: true
-        status:
-          $ref: '#/components/schemas/ProductStatusEnum'
         color_variants:
           type: array
           items:
@@ -12147,16 +13644,6 @@ components:
       - name
       - size_chart_name
       - updated_at
-    ProductStatusEnum:
-      enum:
-      - active
-      - inactive
-      - discontinued
-      type: string
-      description: |-
-        * `active` - Active
-        * `inactive` - Inactive
-        * `discontinued` - Discontinued
     ProductUpdate:
       type: object
       properties:
@@ -12181,8 +13668,6 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
-        status:
-          $ref: '#/components/schemas/ProductStatusEnum'
       required:
       - category
       - name
@@ -12249,10 +13734,6 @@ components:
         sync_status:
           type: string
           default: synced
-        tally_synced_at:
-          type: string
-          format: date-time
-          nullable: true
       required:
       - amount
       - date
@@ -12279,8 +13760,9 @@ components:
           pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
         entries_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         settlement_month:
           type: string
           format: date
@@ -12351,6 +13833,12 @@ components:
         is_default:
           type: boolean
           default: false
+        permissions:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          writeOnly: true
         permission_ids:
           type: array
           items:
@@ -12359,7 +13847,6 @@ components:
           writeOnly: true
       required:
       - name
-      - permission_ids
     RoleTemplateDetail:
       type: object
       properties:
@@ -12374,8 +13861,9 @@ components:
           type: string
         rank:
           type: integer
-          maximum: 32767
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           description: 0–100; higher = more privilege. Prevents privilege escalation.
         is_default:
           type: boolean
@@ -12385,9 +13873,10 @@ components:
           nullable: true
           description: Null = platform-wide default template
         permissions:
-          type: array
-          items:
-            $ref: '#/components/schemas/Permission'
+          type: string
+          readOnly: true
+        permission_ids:
+          type: string
           readOnly: true
         created_at:
           type: string
@@ -12401,6 +13890,7 @@ components:
       - created_at
       - id
       - name
+      - permission_ids
       - permissions
       - updated_at
     SalesReportRow:
@@ -12695,6 +14185,18 @@ components:
         sizes: {}
       required:
       - name
+    Status7f7Enum:
+      enum:
+      - pending
+      - succeeded
+      - failed
+      - refunded
+      type: string
+      description: |-
+        * `pending` - Pending
+        * `succeeded` - Succeeded
+        * `failed` - Failed
+        * `refunded` - Refunded
     StockAdjustment:
       type: object
       properties:
@@ -12749,13 +14251,15 @@ components:
           $ref: '#/components/schemas/StockMovementTypeEnum'
         quantity:
           type: integer
-          maximum: 2147483647
-          minimum: -2147483648
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
           description: Positive = in, Negative = out
         balance_after:
           type: integer
-          maximum: 2147483647
-          minimum: -2147483648
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
         reference_type:
           type: string
           maxLength: 50
@@ -12823,6 +14327,12 @@ components:
           type: string
           format: uuid
           nullable: true
+        permissions:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          writeOnly: true
         approval_threshold:
           type: string
           format: decimal
@@ -12854,6 +14364,9 @@ components:
           type: string
           format: uuid
           readOnly: true
+        permissions:
+          type: string
+          readOnly: true
         restricted_agents:
           type: array
           items:
@@ -12887,6 +14400,7 @@ components:
       - full_name
       - id
       - is_active
+      - permissions
       - phone
       - restricted_agents
       - restricted_categories
@@ -12914,6 +14428,9 @@ components:
           type: string
           format: uuid
           readOnly: true
+        permissions:
+          type: string
+          readOnly: true
         restricted_agents:
           type: array
           items:
@@ -12947,11 +14464,20 @@ components:
       - full_name
       - id
       - is_active
+      - permissions
       - phone
       - restricted_agents
       - restricted_categories
       - role_template
       - updated_at
+    SubscriptionCancelRequest:
+      type: object
+      properties:
+        at_period_end:
+          type: boolean
+          default: false
+        notes:
+          type: string
     SubscriptionCreateRequest:
       type: object
       properties:
@@ -12979,10 +14505,40 @@ components:
           allOf:
           - $ref: '#/components/schemas/PlanList'
           readOnly: true
+        company_name:
+          type: string
+          readOnly: true
+          default: ''
+        pending_plan:
+          allOf:
+          - $ref: '#/components/schemas/PlanList'
+          readOnly: true
+        pending_billing_cycle:
+          oneOf:
+          - $ref: '#/components/schemas/BillingCycleEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        amount_due:
+          type: string
+          readOnly: true
+        feature_availability:
+          type: object
+          additionalProperties: {}
+          readOnly: true
+        live_usage:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          readOnly: true
         billing_cycle:
           $ref: '#/components/schemas/BillingCycleEnum'
         status:
           $ref: '#/components/schemas/SubscriptionStatusEnum'
+        lifecycle_status:
+          type: string
+          readOnly: true
+        cancel_at_period_end:
+          type: boolean
         trial_start:
           type: string
           format: date
@@ -13001,8 +14557,8 @@ components:
           nullable: true
         grace_period_end:
           type: string
-          format: date
           nullable: true
+          readOnly: true
         cancelled_at:
           type: string
           format: date-time
@@ -13038,10 +14594,17 @@ components:
             $ref: '#/components/schemas/UsageSnapshot'
           readOnly: true
       required:
+      - amount_due
+      - company_name
       - days_remaining
       - events
+      - feature_availability
+      - grace_period_end
       - id
       - is_usable
+      - lifecycle_status
+      - live_usage
+      - pending_plan
       - plan
       - usage
     SubscriptionEvent:
@@ -13088,6 +14651,9 @@ components:
       - cancelled
       - extended
       - reactivated
+      - cancel_scheduled
+      - cancel_revoked
+      - plan_pending
       type: string
       description: |-
         * `created` - Created
@@ -13100,6 +14666,9 @@ components:
         * `cancelled` - Cancelled
         * `extended` - Extended (Manual)
         * `reactivated` - Reactivated
+        * `cancel_scheduled` - Cancellation scheduled
+        * `cancel_revoked` - Cancellation revoked
+        * `plan_pending` - Plan change awaiting payment
     SubscriptionExtendRequest:
       type: object
       properties:
@@ -13111,6 +14680,64 @@ components:
           type: string
       required:
       - extend_days
+    SubscriptionInline:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        plan_name:
+          type: string
+          readOnly: true
+        plan_tier:
+          type: string
+          readOnly: true
+        plan_price:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+          readOnly: true
+        billing_cycle:
+          $ref: '#/components/schemas/BillingCycleEnum'
+        status:
+          $ref: '#/components/schemas/SubscriptionStatusEnum'
+        trial_start:
+          type: string
+          format: date
+          nullable: true
+        trial_end:
+          type: string
+          format: date
+          nullable: true
+        current_period_start:
+          type: string
+          format: date
+          nullable: true
+        current_period_end:
+          type: string
+          format: date
+          nullable: true
+        grace_period_end:
+          type: string
+          format: date
+          nullable: true
+        price_paid:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        discount_pct:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,2})?$
+        engagement_score:
+          type: number
+          format: double
+      required:
+      - id
+      - plan_name
+      - plan_price
+      - plan_tier
     SubscriptionList:
       type: object
       properties:
@@ -13132,6 +14759,11 @@ components:
           $ref: '#/components/schemas/BillingCycleEnum'
         status:
           $ref: '#/components/schemas/SubscriptionStatusEnum'
+        lifecycle_status:
+          type: string
+          readOnly: true
+        cancel_at_period_end:
+          type: boolean
         trial_end:
           type: string
           format: date
@@ -13147,8 +14779,199 @@ components:
       required:
       - company_name
       - id
+      - lifecycle_status
       - plan_name
       - plan_tier
+    SubscriptionPaymentCreate:
+      type: object
+      properties:
+        subscription:
+          type: string
+          format: uuid
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        currency:
+          type: string
+          maxLength: 3
+        payment_method:
+          type: string
+          maxLength: 30
+        provider:
+          type: string
+          maxLength: 50
+        provider_payment_id:
+          type: string
+          maxLength: 150
+        idempotency_key:
+          type: string
+          maxLength: 100
+        notes:
+          type: string
+      required:
+      - amount
+      - idempotency_key
+      - payment_method
+      - subscription
+    SubscriptionPaymentCreateRequest:
+      type: object
+      properties:
+        subscription:
+          type: string
+          format: uuid
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        currency:
+          type: string
+          minLength: 1
+          maxLength: 3
+        payment_method:
+          type: string
+          minLength: 1
+          maxLength: 30
+        provider:
+          type: string
+          maxLength: 50
+        provider_payment_id:
+          type: string
+          maxLength: 150
+        idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 100
+        notes:
+          type: string
+      required:
+      - amount
+      - idempotency_key
+      - payment_method
+      - subscription
+    SubscriptionPaymentDetail:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        subscription_id:
+          type: string
+          format: uuid
+          readOnly: true
+        company_name:
+          type: string
+          readOnly: true
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        currency:
+          type: string
+          maxLength: 3
+        status:
+          $ref: '#/components/schemas/Status7f7Enum'
+        payment_method:
+          type: string
+          maxLength: 30
+        provider:
+          type: string
+          maxLength: 50
+        provider_payment_id:
+          type: string
+          maxLength: 150
+        idempotency_key:
+          type: string
+          maxLength: 100
+        paid_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        notes:
+          type: string
+        recorded_by:
+          type: string
+          format: uuid
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - amount
+      - company_name
+      - created_at
+      - id
+      - idempotency_key
+      - payment_method
+      - subscription_id
+      - updated_at
+    SubscriptionPaymentList:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        subscription_id:
+          type: string
+          format: uuid
+          readOnly: true
+        company_name:
+          type: string
+          readOnly: true
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+        currency:
+          type: string
+          maxLength: 3
+        status:
+          $ref: '#/components/schemas/Status7f7Enum'
+        payment_method:
+          type: string
+          maxLength: 30
+        provider:
+          type: string
+          maxLength: 50
+        provider_payment_id:
+          type: string
+          maxLength: 150
+        idempotency_key:
+          type: string
+          maxLength: 100
+        paid_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - amount
+      - company_name
+      - created_at
+      - id
+      - idempotency_key
+      - payment_method
+      - subscription_id
+    SubscriptionPaymentStatus:
+      type: object
+      properties:
+        notes:
+          type: string
+    SubscriptionPaymentStatusRequest:
+      type: object
+      properties:
+        notes:
+          type: string
     SubscriptionStatusEnum:
       enum:
       - trial
@@ -13157,6 +14980,7 @@ components:
       - expired
       - cancelled
       - suspended
+      - pending_payment
       type: string
       description: |-
         * `trial` - Trial
@@ -13165,6 +14989,7 @@ components:
         * `expired` - Expired
         * `cancelled` - Cancelled
         * `suspended` - Suspended
+        * `pending_payment` - Awaiting payment
     SubscriptionUpgradeRequest:
       type: object
       properties:
@@ -13243,239 +15068,6 @@ components:
       - company_id
       - company_name
       - refresh
-    TallyConnectionTestRequest:
-      type: object
-      description: Test the Tally HTTP gateway connection for a company.
-      properties:
-        tally_url:
-          type: string
-          format: uri
-          minLength: 1
-        tally_company:
-          type: string
-          minLength: 1
-          maxLength: 200
-      required:
-      - tally_company
-      - tally_url
-    TallyDirectionEnum:
-      enum:
-      - push
-      - pull
-      type: string
-      description: |-
-        * `push` - Push to Tally
-        * `pull` - Pull from Tally
-    TallyLedgerMapping:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-          readOnly: true
-        entity_type:
-          type: string
-          maxLength: 50
-        entity_id:
-          type: string
-          format: uuid
-        tally_ledger_name:
-          type: string
-          maxLength: 200
-        tally_group:
-          type: string
-          maxLength: 200
-        created_at:
-          type: string
-          format: date-time
-          readOnly: true
-        updated_at:
-          type: string
-          format: date-time
-          readOnly: true
-      required:
-      - created_at
-      - entity_id
-      - entity_type
-      - id
-      - tally_ledger_name
-      - updated_at
-    TallyLedgerMappingCreateUpdateRequest:
-      type: object
-      properties:
-        entity_type:
-          type: string
-          minLength: 1
-          maxLength: 50
-        entity_id:
-          type: string
-          format: uuid
-        tally_ledger_name:
-          type: string
-          minLength: 1
-          maxLength: 200
-        tally_group:
-          type: string
-          maxLength: 200
-      required:
-      - entity_id
-      - entity_type
-      - tally_ledger_name
-    TallySync:
-      type: object
-      properties:
-        status:
-          type: string
-        last_synced_at:
-          type: string
-          format: date-time
-          nullable: true
-      required:
-      - last_synced_at
-      - status
-    TallySyncLogDetail:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-          readOnly: true
-        direction:
-          $ref: '#/components/schemas/TallyDirectionEnum'
-        entity_type:
-          type: string
-          maxLength: 50
-        entity_id:
-          type: string
-          format: uuid
-          nullable: true
-        status:
-          $ref: '#/components/schemas/TallySyncStatusEnum'
-        request_payload: {}
-        response_payload: {}
-        error_message:
-          type: string
-        retry_count:
-          type: integer
-          maximum: 32767
-          minimum: 0
-        synced_at:
-          type: string
-          format: date-time
-          nullable: true
-        created_at:
-          type: string
-          format: date-time
-          readOnly: true
-        updated_at:
-          type: string
-          format: date-time
-          readOnly: true
-      required:
-      - created_at
-      - direction
-      - entity_type
-      - id
-      - updated_at
-    TallySyncLogList:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-          readOnly: true
-        direction:
-          $ref: '#/components/schemas/TallyDirectionEnum'
-        entity_type:
-          type: string
-          maxLength: 50
-        entity_id:
-          type: string
-          format: uuid
-          nullable: true
-        status:
-          $ref: '#/components/schemas/TallySyncStatusEnum'
-        retry_count:
-          type: integer
-          maximum: 32767
-          minimum: 0
-        synced_at:
-          type: string
-          format: date-time
-          nullable: true
-        created_at:
-          type: string
-          format: date-time
-          readOnly: true
-      required:
-      - created_at
-      - direction
-      - entity_type
-      - id
-    TallySyncRetryRequest:
-      type: object
-      description: Retry one or more failed sync log entries.
-      properties:
-        log_ids:
-          type: array
-          items:
-            type: string
-            format: uuid
-          maxItems: 50
-          minItems: 1
-      required:
-      - log_ids
-    TallySyncStatusEnum:
-      enum:
-      - synced
-      - pending
-      - failed
-      type: string
-      description: |-
-        * `synced` - synced
-        * `pending` - pending
-        * `failed` - failed
-    TallySyncStatusSummary:
-      type: object
-      description: Read-only sync health summary for the Tally settings page.
-      properties:
-        total_synced:
-          type: integer
-        total_pending:
-          type: integer
-        total_failed:
-          type: integer
-        last_synced_at:
-          type: string
-          format: date-time
-          nullable: true
-        last_error:
-          type: string
-          nullable: true
-      required:
-      - last_error
-      - last_synced_at
-      - total_failed
-      - total_pending
-      - total_synced
-    TallySyncTriggerRequest:
-      type: object
-      description: |-
-        Manually trigger a Tally sync for a specific entity.
-        Queues a Celery task.
-      properties:
-        entity_type:
-          $ref: '#/components/schemas/EntityTypeEnum'
-        entity_id:
-          type: string
-          format: uuid
-          description: Required for all entity types except 'all'.
-        direction:
-          allOf:
-          - $ref: '#/components/schemas/TallyDirectionEnum'
-          default: push
-      required:
-      - entity_type
     TokenRefresh:
       type: object
       properties:
@@ -13495,6 +15087,56 @@ components:
           minLength: 1
       required:
       - refresh
+    Transport:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        name:
+          type: string
+          maxLength: 200
+        tracking_url:
+          oneOf:
+          - type: string
+            format: uri
+            maxLength: 200
+          - type: string
+            maxLength: 0
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - name
+      - updated_at
+    TransportRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        tracking_url:
+          oneOf:
+          - type: string
+            format: uri
+            maxLength: 200
+          - type: string
+            maxLength: 0
+        is_active:
+          type: boolean
+      required:
+      - name
     UpcomingPayment:
       type: object
       properties:
@@ -13530,20 +15172,24 @@ components:
           description: First day of the month
         agent_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         customer_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         product_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         order_count:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         storage_used_mb:
           type: number
           format: double
@@ -13678,20 +15324,23 @@ components:
           nullable: true
         stock_quantity:
           type: integer
-          maximum: 2147483647
-          minimum: -2147483648
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
         reserved_qty:
           type: integer
-          maximum: 2147483647
-          minimum: -2147483648
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
           description: Reserved for pending orders
         available_qty:
           type: integer
           readOnly: true
         reorder_level:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         is_low_stock:
           type: boolean
           readOnly: true
@@ -13714,12 +15363,14 @@ components:
           nullable: true
         stock_quantity:
           type: integer
-          maximum: 2147483647
-          minimum: -2147483648
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
         reorder_level:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
       required:
       - size
     VariantSizeCreateRequest:
@@ -13740,14 +15391,51 @@ components:
           nullable: true
         stock_quantity:
           type: integer
-          maximum: 2147483647
-          minimum: -2147483648
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
         reorder_level:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
       required:
       - size
+    VariantSizeRequest:
+      type: object
+      properties:
+        size:
+          type: string
+          minLength: 1
+          maxLength: 20
+        sku:
+          type: string
+          minLength: 1
+          maxLength: 60
+        price_override:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,8}(?:\.\d{0,2})?$
+          nullable: true
+        stock_quantity:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+        reserved_qty:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+          description: Reserved for pending orders
+        reorder_level:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+      required:
+      - size
+      - sku
   securitySchemes:
     jwtAuth:
       type: http
@@ -13789,8 +15477,6 @@ tags:
   description: Notification templates and dispatch records.
 - name: Audit Logs
   description: Read-only audit trail of company activity.
-- name: Tally Integration
-  description: Tally sync logs, ledger mappings and connection actions.
 - name: Admin
   description: Company admin dashboards, analytics and business stats.
 - name: Super Admin

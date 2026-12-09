@@ -82,7 +82,7 @@ urlpatterns = [
         name="fcm-device-list",
     ),
     path(
-        "notifications/devices/<uuid:pk>/",
+        "notifications/devices/<int:pk>/",
         FCMDeviceViewSet.as_view({"delete": "destroy"}),
         name="fcm-device-destroy",
     ),

@@ -72,8 +72,7 @@ examples:
                 "reference": null,
                 "settlement_month": "2026-07-01"
               }
-            ],
-            "invoice_tally": null
+            ]
           }
   - name: 403 Response
     description: Forbidden. The authenticated user is not allowed to perform this action.
@@ -118,4 +117,4 @@ examples:
             "detail": ""
           }
 
-docs: Admin/sub-admin. Cards (credit balance, total paid YTD, pending sync), recent transactions and the invoice tally placeholder for one agent.
+docs: Admin/sub-admin. Cards (credit balance, total paid YTD, pending sync), recent transactions for one agent.

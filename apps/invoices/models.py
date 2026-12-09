@@ -20,7 +20,7 @@ class InvoiceStatus(models.TextChoices):
 
 class Invoice(CompanyScopeModel):
     invoice_type = models.CharField(max_length=20, choices=InvoiceType.choices)
-    invoice_number = models.CharField(max_length=30, unique=True)
+    invoice_number = models.CharField(max_length=30)
     order = models.ForeignKey(
         "orders.Order",
         null=True,
@@ -56,6 +56,9 @@ class Invoice(CompanyScopeModel):
 
     class Meta:
         db_table = "invoices_invoice"
+        constraints = [
+            models.UniqueConstraint(fields=("company", "invoice_number"), name="unique_company_invoice_number")
+        ]
         indexes = [
             models.Index(fields=["company", "status"]),
             models.Index(fields=["customer", "due_date"]),
@@ -68,6 +71,7 @@ class Invoice(CompanyScopeModel):
 class InvoiceItem(UUIDModel):
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="items")
     description = models.CharField(max_length=300)
+    presentation = models.JSONField(default=None, null=True, blank=True)
     hsn_code = models.CharField(max_length=10, blank=True)
     quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)

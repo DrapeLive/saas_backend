@@ -54,11 +54,9 @@ examples:
                 "date": "",
                 "amount": "",
                 "status": "",
-                "sync_status": "",
-                "tally_synced_at": ""
+                "sync_status": ""
               }
-            ],
-            "tally_sync_status": {}
+            ]
           }
   - name: 404 Response
     description: Not found. The requested resource does not exist in the current company.

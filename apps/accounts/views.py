@@ -31,6 +31,7 @@ from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenViewBase
 
+from apps.subscriptions.entitlements import EntitlementError, require_company_access
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.models import Permission, RoleType, User
 from apps.accounts.permissions import (
@@ -84,7 +85,6 @@ from apps.sub_admin.services import (
     revoke_user_refresh_tokens,
 )
 from apps.subscriptions.models import Subscription, SubscriptionEvent
-from apps.tally_integrations.models import TallySyncLog
 
 
 def _profile_payload(user):
@@ -99,7 +99,7 @@ def custom_exception_handler(exc, context):
     from rest_framework.views import exception_handler
 
     response = exception_handler(exc, context)
-    if response is not None:
+    if response is not None and not isinstance(exc, EntitlementError):
         detail = response.data
         if isinstance(detail, dict):
             messages = []
@@ -343,6 +343,7 @@ class AuthViewSet(GenericViewSet):
         serializer.is_valid(raise_exception=True)
 
         invitation = serializer.context["invitation"]
+        require_company_access(invitation.company, write=True)
         agent_profile = request.user.agent_profile
 
         membership, created = AgentCompanyMembership.objects.get_or_create(
@@ -521,14 +522,15 @@ class SuperAdminDashboardViewSet(GenericViewSet):
         today = now()
         month_start = today.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-        company_stats = Company.objects.aggregate(
+        companies = Company.objects.filter(is_deleted=False)
+        company_stats = companies.aggregate(
             total_companies=Count("id"),
             active_companies=Count("id", filter=Q(status="active")),
             trial_companies=Count("id", filter=Q(status="trial")),
             expired_companies=Count("id", filter=Q(status="expired")),
         )
 
-        active_subs = Subscription.objects.filter(status="active")
+        active_subs = Subscription.objects.filter(status="active", company__is_deleted=False)
         mrr_agg = active_subs.aggregate(
             mrr=Coalesce(
                 Sum(
@@ -562,10 +564,10 @@ class SuperAdminDashboardViewSet(GenericViewSet):
             .distinct()
             .count()
         )
-        total_at_start = Company.objects.filter(created_at__lt=month_start).count()
-        churn_rate = churned_count / max(total_at_start, 1)
+        total_at_start = companies.filter(created_at__lt=month_start).count()
+        churn_rate = 100 * churned_count / max(total_at_start, 1)
 
-        ltv_agg = Subscription.objects.exclude(status="trial").aggregate(
+        ltv_agg = Subscription.objects.filter(company__is_deleted=False, price_paid__gt=0).aggregate(
             ltv=Avg("price_paid")
         )
         ltv = ltv_agg["ltv"] or 0
@@ -650,28 +652,6 @@ class AdminDashboardViewSet(GenericViewSet):
             or 0
         )
 
-        tally_logs = TallySyncLog.objects.filter(company=company)
-        latest = tally_logs.order_by("-synced_at").first()
-        has_failed = tally_logs.filter(
-            status=TallySyncLog.SyncStatus.FAILED
-        ).exists()
-        has_pending = tally_logs.filter(
-            status__in=[
-                TallySyncLog.SyncStatus.PENDING,
-                TallySyncLog.SyncStatus.RETRY,
-            ]
-        ).exists()
-        if has_failed:
-            tally_status = "failed"
-        elif has_pending:
-            tally_status = "pending"
-        else:
-            tally_status = "synced"
-        tally_sync = {
-            "status": tally_status,
-            "last_synced_at": latest.synced_at if latest else None,
-        }
-
         return Response(
             AdminDashboardSerializer(
                 {
@@ -684,7 +664,6 @@ class AdminDashboardViewSet(GenericViewSet):
                         "31_60": ageing_31_60,
                         "60_plus": ageing_60_plus,
                     },
-                    "tally_sync": tally_sync,
                 }
             ).data
         )

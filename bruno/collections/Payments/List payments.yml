@@ -97,7 +97,7 @@ examples:
               "payment_date": "",
               "mode": "cash",
               "reference_no": "",
-              "is_from_tally": false,
+              "is_imported": false,
               "recorded_by_name": "",
               "created_at": ""
             }

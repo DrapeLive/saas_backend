@@ -133,7 +133,6 @@ class CompanyListSerializer(serializers.ModelSerializer):
             "subscription_status",
             "trial_end",
             "period_end",
-            "tally_enabled",
             "whatsapp_enabled",
             "setup_completed",
             "created_at",
@@ -176,9 +175,6 @@ class CompanySerializer(serializers.ModelSerializer):
             "bank_ifsc",
             "bank_branch",
             "upi_id",
-            "tally_enabled",
-            "tally_url",
-            "tally_company",
             "whatsapp_enabled",
             "gst_verify_enabled",
             "status",
@@ -215,9 +211,6 @@ class CompanyUpdateSerializer(serializers.ModelSerializer):
             "bank_ifsc",
             "bank_branch",
             "upi_id",
-            "tally_enabled",
-            "tally_url",
-            "tally_company",
             "whatsapp_enabled",
             "gst_verify_enabled",
             "setup_completed",
@@ -226,6 +219,11 @@ class CompanyUpdateSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        from apps.subscriptions.entitlements import has_feature
+
+        for field in ("whatsapp_enabled", "gst_verify_enabled"):
+            if attrs.get(field) is True and not has_feature(self.instance, field):
+                raise serializers.ValidationError({field: "This feature is unavailable on the company's plan."})
         protected = {"slug", "status"} & set(attrs)
         if protected:
             raise serializers.ValidationError(

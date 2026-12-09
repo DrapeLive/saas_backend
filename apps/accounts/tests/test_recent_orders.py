@@ -62,14 +62,15 @@ class RecentOrdersApiTests(TestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
     def _create_order(self, company, customer, number, status, total, created_at):
-        return Order.objects.create(
+        order = Order.objects.create(
             company=company,
             customer=customer,
             order_number=number,
             status=status,
             total_amount=total,
-            created_at=created_at,
         )
+        Order.objects.filter(pk=order.pk).update(created_at=created_at)
+        return order
 
     def test_recent_orders_url_resolves(self):
         resolver = resolve("/api/admin/dashboard/recent-orders")

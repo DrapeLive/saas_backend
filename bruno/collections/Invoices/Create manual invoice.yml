@@ -107,8 +107,6 @@ examples:
             "place_of_supply": "",
             "pdf_file": "",
             "pdf_generated_at": "",
-            "tally_voucher_id": "",
-            "tally_synced_at": "",
             "notes": "",
             "items": [
               {

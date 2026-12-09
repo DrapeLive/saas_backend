@@ -115,7 +115,6 @@ class AppModule(models.TextChoices):
     COMMISSIONS = "commissions", "Commissions"
     AGENTS = "agents", "Agents"
     REPORTS = "reports", "Reports"
-    TALLY_SYNC = "tally_sync", "Tally Sync"
     SETTINGS = "settings", "Settings"
 
 

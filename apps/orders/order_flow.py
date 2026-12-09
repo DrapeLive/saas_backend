@@ -16,6 +16,7 @@ from django.db.models import F, Value
 from django.db.models.functions import Greatest
 from django.utils.timezone import now
 
+from apps.subscriptions.entitlements import EntitlementError, require_capacity, require_company_access, require_feature
 from apps.customers.models import CustomerProfile
 from apps.orders.exceptions import OrderFlowError
 from apps.orders.models import (
@@ -177,6 +178,7 @@ def assert_draft_available(order):
 
 @transaction.atomic
 def create_draft_order(company, agent, user, payload):
+    _check_subscription(company, user, offline=bool(payload.get("is_offline_order")))
     customer_id = payload.get("customer") or payload.get("customer_id")
     if not customer_id:
         raise OrderFlowError(
@@ -217,6 +219,7 @@ def create_draft_order(company, agent, user, payload):
         order_notes=payload.get("order_notes", ""),
         discount_pct=_decimal(payload.get("discount_pct"), "discount_pct"),
         is_offline_order=bool(payload.get("is_offline_order", False)),
+        offline_ref=payload.get("offline_ref", "") if payload.get("is_offline_order") else "",
         offline_created_at=payload.get("offline_created_at") or None,
         draft_expires_at=now() + timedelta(seconds=EMPTY_DRAFT_TTL_SECONDS),
     )
@@ -534,6 +537,7 @@ def _build_order_item(
 @transaction.atomic
 def add_item_to_draft(order, user, payload):
     order = _lock_order(order)
+    _check_subscription(order.company, user)
     _require_draft(order)
     (
         _color_variant,
@@ -630,6 +634,7 @@ def add_item_to_draft(order, user, payload):
 @transaction.atomic
 def remove_item_from_draft(order, user, item_id, scope="group"):
     order = _lock_order(order)
+    _check_subscription(order.company, user)
     _require_draft(order)
     try:
         item = order.items.get(pk=item_id)
@@ -668,6 +673,7 @@ def remove_item_from_draft(order, user, item_id, scope="group"):
 @transaction.atomic
 def update_item_quantity(order, user, item_id, quantity):
     order = _lock_order(order)
+    _check_subscription(order.company, user)
     _require_draft(order)
     try:
         quantity = int(quantity)
@@ -855,6 +861,7 @@ def submit_draft(order, user, payload=None):
     order = Order.objects.select_for_update(of=("self",)).select_related(
         "customer", "agent__user", "company"
     ).get(pk=order.pk)
+    _check_subscription(order.company, user)
     _require_draft(order)
 
     if not order.items.exists():
@@ -879,6 +886,11 @@ def submit_draft(order, user, payload=None):
     if payload.get("discount_pct") is not None:
         order.discount_pct = _decimal(payload["discount_pct"], "discount_pct")
     order.save()
+
+    try:
+        require_capacity(order.company, "orders")
+    except EntitlementError as error:
+        raise _subscription_error(error) from error
 
     recalculate_order_totals(order)
     _check_credit(order, user)
@@ -939,6 +951,7 @@ def submit_draft(order, user, payload=None):
 @transaction.atomic
 def discard_draft(order, user=None):
     order = _lock_order(order)
+    _check_subscription(order.company, user)
     _require_draft(order)
     order_id = order.id
     agent_id = order.agent_id
@@ -1028,3 +1041,31 @@ __all__ = [
     "submit_draft",
     "update_item_quantity",
 ]
+
+
+def _subscription_error(error):
+    return OrderFlowError(
+        error.detail["detail"], code=error.detail["code"],
+        status_code=error.status_code,
+    )
+
+
+def _check_subscription(company, user=None, *, offline=False):
+    from apps.agents.models import AgentCompanyMembership
+    from apps.companies.models import Company
+
+    if user and user.role == "agent" and not AgentCompanyMembership.objects.filter(
+        agent__user=user, company=company, status="active",
+    ).exists():
+        raise OrderFlowError(
+            "Agent is not an active member of this company.",
+            code="COMPANY_FORBIDDEN", status_code=403,
+        )
+
+    company = Company.objects.select_related("subscription__plan").get(pk=company.pk)
+    try:
+        require_company_access(company, write=True)
+        if offline:
+            require_feature(company, "offline_mode_enabled", "Offline order sync")
+    except EntitlementError as error:
+        raise _subscription_error(error) from error

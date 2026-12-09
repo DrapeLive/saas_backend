@@ -302,11 +302,6 @@ class ReceivablesAgeingSerializer(serializers.Serializer):
     )
 
 
-class TallySyncSerializer(serializers.Serializer):
-    status = serializers.CharField()
-    last_synced_at = serializers.DateTimeField(allow_null=True)
-
-
 class AdminDashboardSerializer(serializers.Serializer):
     sales_total = serializers.DecimalField(
         max_digits=14,
@@ -324,7 +319,6 @@ class AdminDashboardSerializer(serializers.Serializer):
     )
 
     receivables_ageing = ReceivablesAgeingSerializer()
-    tally_sync = TallySyncSerializer()
 
 
 class BusinessStatsSerializer(serializers.Serializer):

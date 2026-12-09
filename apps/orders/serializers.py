@@ -202,7 +202,10 @@ class OrderListSerializer(
         return obj.items.count()
 
     def get_invoices(self, obj):
-        return list(obj.invoices.values("id", "invoice_type"))
+        return [
+            {"id": invoice.pk, "invoice_type": invoice.invoice_type}
+            for invoice in obj.invoices.all()
+        ]
 
 
 class OrderDetailSerializer(
@@ -220,7 +223,10 @@ class OrderDetailSerializer(
     invoices = serializers.SerializerMethodField()
 
     def get_invoices(self, obj):
-        return list(obj.invoices.values("id", "invoice_type"))
+        return [
+            {"id": invoice.pk, "invoice_type": invoice.invoice_type}
+            for invoice in obj.invoices.all()
+        ]
 
     class Meta:
         model = Order
@@ -264,9 +270,6 @@ class OrderDetailSerializer(
             "is_offline_order",
             "offline_created_at",
             "sync_status",
-            # Tally
-            "tally_invoice_id",
-            "tally_synced_at",
             # Timestamps
             "submitted_at",
             "dispatched_at",

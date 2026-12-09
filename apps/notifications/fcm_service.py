@@ -1,94 +1,68 @@
-"""Firebase Cloud Messaging service using the Admin SDK.
-
-Initialises the Firebase Admin app lazily from service-account credentials
-provided either via the ``FIREBASE_CREDENTIALS_JSON`` environment variable (the
-full service-account JSON) or the ``FIREBASE_CREDENTIALS_PATH`` file path.
-Provides a best-effort ``send_push`` helper that never raises so notification
-failures never break the request/response cycle.
-"""
-
 import json
 import logging
-import os
-from typing import Optional
 
 import firebase_admin
-from firebase_admin import credentials, messaging
-
 from django.conf import settings
+from firebase_admin import credentials, exceptions, messaging
+
+from apps.notifications.models import FCMDevice
 
 logger = logging.getLogger(__name__)
 
-_app: Optional[firebase_admin.App] = None
 
-
-def _get_app() -> Optional[firebase_admin.App]:
-    """Return the Firebase Admin app, initialising it on first use."""
-    global _app
-    if _app is not None:
-        return _app
-    if not getattr(settings, "NOTIFICATIONS_PUSH_ENABLED", True):
-        return None
+def _firebase_app():
     try:
-        creds_json = getattr(settings, "FIREBASE_CREDENTIALS_JSON", None)
-        if creds_json:
-            cred = credentials.Certificate(
-                json.loads(creds_json) if isinstance(creds_json, str) else creds_json
-            )
-        else:
-            creds_path = getattr(settings, "FIREBASE_CREDENTIALS_PATH", None)
-            if not creds_path or not os.path.exists(creds_path):
-                logger.warning(
-                    "Firebase credentials not configured (set FIREBASE_CREDENTIALS_JSON "
-                    "or FIREBASE_CREDENTIALS_PATH); push notifications disabled.",
-                )
-                return None
-            cred = credentials.Certificate(creds_path)
-        _app = firebase_admin.initialize_app(cred)
-        return _app
-    except Exception:  # pragma: no cover - push must never break a request
-        logger.exception("Failed to initialise Firebase Admin SDK")
-        return None
-
-
-def send_push(
-    tokens: list[str],
-    title: str,
-    body: str,
-    data: Optional[dict] = None,
-) -> int:
-    """Send a push notification to one or more FCM tokens.
-
-    Returns the number of successfully sent messages. Invalid/unregistered
-    tokens are silently skipped so callers never have to handle exceptions.
-    """
-    app = _get_app()
-    if app is None:
-        logger.warning("Firebase Admin app not available; push notification dropped.")
-        return 0
-
-    valid_tokens = [t for t in tokens if t and isinstance(t, str)]
-    if not valid_tokens:
-        return 0
-
-    try:
-        multicast = messaging.MulticastMessage(
-            notification=messaging.Notification(title=title, body=body),
-            data=data or {},
-            tokens=valid_tokens,
+        return firebase_admin.get_app()
+    except ValueError:
+        credential = (
+            settings.FIREBASE_CREDENTIALS_JSON or settings.FIREBASE_CREDENTIALS_PATH
         )
-        response = messaging.send_multicast(multicast, app=app)
-        return response.success_count
-    except Exception:  # pragma: no cover - push must never break a request
-        logger.exception("Failed to send FCM multicast push notification")
-        return 0
+        if not credential:
+            logger.warning("FCM delivery unavailable: Firebase credentials are missing")
+            return None
+        if settings.FIREBASE_CREDENTIALS_JSON:
+            credential = json.loads(credential)
+        return firebase_admin.initialize_app(credentials.Certificate(credential))
 
 
-def send_push_to_token(
-    token: str,
-    title: str,
-    body: str,
-    data: Optional[dict] = None,
-) -> bool:
-    """Send a push notification to a single FCM token."""
-    return send_push([token], title, body, data) > 0
+def deliver_push(tokens, title, body, data):
+    """Return tokens with retryable failures from this FCM batch."""
+    app = _firebase_app()
+    if app is None:
+        return []
+    try:
+        response = messaging.send_each_for_multicast(
+            messaging.MulticastMessage(
+                notification=messaging.Notification(title=title, body=body),
+                data=data,
+                tokens=tokens,
+            ),
+            app=app,
+        )
+    except (
+        exceptions.UnavailableError,
+        exceptions.InternalError,
+        exceptions.ResourceExhaustedError,
+    ):
+        return tokens
+
+    retry = []
+    expired = []
+    for token, result in zip(tokens, response.responses):
+        error = result.exception
+        if isinstance(error, messaging.UnregisteredError):
+            expired.append(token)
+        elif isinstance(
+            error,
+            (
+                exceptions.UnavailableError,
+                exceptions.InternalError,
+                exceptions.ResourceExhaustedError,
+            ),
+        ):
+            retry.append(token)
+        elif error is not None:
+            logger.warning("FCM rejected an order push (%s)", type(error).__name__)
+    if expired:
+        FCMDevice.objects.filter(fcm_token__in=expired).update(is_active=False)
+    return retry

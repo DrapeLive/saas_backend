@@ -9,6 +9,8 @@ from rest_framework_simplejwt.tokens import AccessToken
 from apps.accounts.models import RoleType, User
 from apps.companies.models import Company, CompanySettings
 from apps.products.models import Category, ColorVariant, Product, SizeChart
+from apps.subscriptions.models import BillingCycle, Plan, PlanTier
+from apps.subscriptions.services import attach_subscription
 
 
 PNG_1X1 = base64.b64decode(
@@ -36,6 +38,8 @@ class ProductApiTests(TestCase):
             order_auto_confirm=False,
             credit_block_on_exceed=False,
         )
+        attach_subscription(self.company, Plan.objects.get(tier=PlanTier.FREE), BillingCycle.MONTHLY, None)
+
         self.user = User.objects.create_user(
             email="admin@example.com",
             password="secret",
@@ -181,6 +185,9 @@ class ProductApiTests(TestCase):
             role=RoleType.AGENT,
             company=self.company,
         )
+        from apps.agents.models import AgentCompanyMembership, AgentProfile
+        profile = AgentProfile.objects.create(user=agent)
+        AgentCompanyMembership.objects.create(agent=profile, company=self.company, status="active")
         token = AccessToken.for_user(agent)
         agent_client = APIClient()
         agent_client.credentials(

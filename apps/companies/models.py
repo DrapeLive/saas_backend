@@ -63,10 +63,6 @@ class Company(UUIDModel, TimeStampedModel):
         default=CompanyStatus.TRIAL,
     )
 
-    # Tally integration config
-    tally_enabled = models.BooleanField(default=False)
-    tally_url = models.URLField(blank=True, help_text="Tally HTTP gateway URL")
-    tally_company = models.CharField(max_length=200, blank=True)
 
     whatsapp_enabled = models.BooleanField(default=False)
     gst_verify_enabled = models.BooleanField(default=False)
@@ -100,6 +96,13 @@ class Company(UUIDModel, TimeStampedModel):
         self.refresh_from_db(fields=["invoice_counter"])
         year = self.financial_year_start.year if self.financial_year_start else 2026
         return f"{self.invoice_prefix}-{year}-{self.invoice_counter:05d}"
+
+
+    def get_next_purchase_order_number(self):
+        Company.objects.filter(pk=self.pk).update(po_counter=models.F("po_counter") + 1)
+        self.refresh_from_db(fields=["po_counter"])
+        year = self.financial_year_start.year if self.financial_year_start else 2026
+        return f"{self.po_prefix}-{year}-{self.po_counter:05d}"
 
 
 class CompanySettings(UUIDModel, TimeStampedModel):

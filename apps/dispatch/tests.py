@@ -12,6 +12,8 @@ from apps.customers.models import CustomerProfile
 from apps.dispatch.models import Dispatch, Transport
 from apps.orders.models import Order, OrderItem, OrderStatus
 from apps.products.models import Category, ColorVariant, Product, VariantSize
+from apps.subscriptions.models import BillingCycle, Plan, PlanTier
+from apps.subscriptions.services import attach_subscription
 
 
 class DispatchTransportTestCase(TestCase):
@@ -30,13 +32,15 @@ class DispatchTransportTestCase(TestCase):
         self.client.force_authenticate(user=self.admin)
 
     def _company(self, slug, name):
-        return Company.objects.create(
+        company = Company.objects.create(
             name=name,
             slug=slug,
             contact_email=f"{slug}@example.com",
             contact_phone="9999999999",
             status=CompanyStatus.ACTIVE,
         )
+        attach_subscription(company, Plan.objects.get(tier=PlanTier.FREE), BillingCycle.MONTHLY, None)
+        return company
 
     def _admin(self, company, email):
         return User.objects.create_user(
@@ -64,13 +68,13 @@ class DispatchTransportTestCase(TestCase):
             phone="9999999999",
         )
         category = Category.objects.create(
-            company=company, name=f"Mens {suffix}", slug=f"mens-{suffix}"
+            company=company, name=f"Mens {suffix}"
         )
         product = Product.objects.create(
             company=company, category=category, name=f"Shirt {suffix}", total_stock=10
         )
         color = ColorVariant.objects.create(
-            product=product, color_name="Blue", sku=f"SKU-{suffix}"
+            product=product, color_name="Blue"
         )
         variant = VariantSize.objects.create(
             color_variant=color,
@@ -95,6 +99,7 @@ class DispatchTransportTestCase(TestCase):
             sku=variant.sku,
             unit_price=100,
             quantity=2,
+            packed_quantity=2,
             line_total=200,
         )
         return order, variant
@@ -193,7 +198,11 @@ class DispatchTransportTestCase(TestCase):
         self.assertIn("already exists", response.data["detail"])
 
     def test_subadmin_can_list_transports_but_cannot_write(self):
+        from apps.accounts.models import SubAdminPermission, SubAdminProfile
+
         subadmin = self._user(self.company, "sub@acme.test", RoleType.SUB_ADMIN)
+        profile = SubAdminProfile.objects.create(user=subadmin)
+        SubAdminPermission.objects.create(sub_admin=profile, module="dispatch", can_view=True)
         self.client.force_authenticate(user=subadmin)
 
         self.assertEqual(
@@ -390,7 +399,7 @@ class DispatchTransportTestCase(TestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_dispatch_requires_packed_order(self):
-        self.order.status = OrderStatus.CONFIRMED
+        self.order.status = OrderStatus.SUBMITTED
         self.order.save(update_fields=["status"])
 
         response = self.client.post(

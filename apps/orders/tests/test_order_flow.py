@@ -19,6 +19,8 @@ from apps.products.models import (
     StockMovement,
     VariantSize,
 )
+from apps.subscriptions.models import BillingCycle, Plan, PlanTier
+from apps.subscriptions.services import attach_subscription
 
 
 class OrderFixtureMixin:
@@ -36,6 +38,10 @@ class OrderFixtureMixin:
             order_auto_confirm=False,
             credit_block_on_exceed=False,
         )
+        free_defaults = Plan.get_defaults()[0]
+        free, _ = Plan.objects.get_or_create(tier=PlanTier.FREE, defaults=free_defaults)
+        attach_subscription(self.company, free, BillingCycle.MONTHLY, None)
+
         self.agent_user = User.objects.create_user(
             email="agent@example.com",
             password="secret",
@@ -366,6 +372,46 @@ class SubmitTests(OrderFlowTestBase):
         self.assertTrue(
             order.invoices.filter(invoice_type="purchase_order").exists()
         )
+
+    def test_push_is_queued_after_commit_and_uses_saved_invoice_lines(self):
+        from unittest.mock import patch
+
+        from apps.invoices.serializers import InvoiceDetailSerializer
+
+        order = self.create_draft()
+        self.add_range(order, quantity=2)
+        with patch("apps.notifications.tasks.queue_order_push") as queue:
+            with self.captureOnCommitCallbacks(execute=True):
+                order = order_flow.submit_draft(order, self.agent_user, {})
+                queue.assert_not_called()
+            queue.assert_called_once_with(str(self.company.pk), str(order.pk), order.order_number)
+        invoice = order.invoices.get()
+        document = InvoiceDetailSerializer(invoice).data
+        self.assertEqual(document["seller_name"], self.company.name)
+        self.assertEqual(document["order_number"], order.order_number)
+        self.assertTrue(invoice.invoice_number.startswith("PO-"))
+        self.assertEqual(len(document["document_rows"]), 1)
+        self.assertEqual(document["document_rows"][0]["quantity"], "2/size")
+
+    def test_draft_does_not_use_monthly_quota(self):
+        from unittest.mock import patch
+
+        plan = self.company.subscription.plan
+        plan.max_orders_per_month = 1
+        plan.save(update_fields=["max_orders_per_month"])
+        first = self.create_draft()
+        second = self.create_draft()
+        self.add_range(first)
+        self.add_range(second)
+        with patch("apps.notifications.tasks.queue_order_push") as queue:
+            with self.captureOnCommitCallbacks(execute=True):
+                order_flow.submit_draft(first, self.agent_user, {})
+                with self.assertRaises(OrderFlowError) as error:
+                    order_flow.submit_draft(second, self.agent_user, {})
+                self.assertEqual(error.exception.code, "PLAN_LIMIT_REACHED")
+            queue.assert_called_once()
+        second.refresh_from_db()
+        self.assertEqual(second.status, OrderStatus.DRAFT)
 
     def test_submit_rejects_empty_draft(self):
         order = self.create_draft()

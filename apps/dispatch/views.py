@@ -1,7 +1,6 @@
 from django.db import IntegrityError, transaction
 from django.db.models import F, Value
-from django.db.models import F, Value
-from django.db.models.functions import Greatest, Lower, Greatest
+from django.db.models.functions import Greatest, Lower
 from django.utils.timezone import now
 from rest_framework import status
 from rest_framework.decorators import action
@@ -214,6 +213,7 @@ DUPLICATE_TRANSPORT_NAME = "A transport with this name already exists."
 
 
 class TransportViewSet(GenericViewSet):
+    serializer_class = TransportSerializer
     authentication_classes = (CustomJWTAuthentication,)
     permission_classes = (IsAdminOrSubAdmin,)
     permission_module = "dispatch"

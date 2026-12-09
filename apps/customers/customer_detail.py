@@ -109,7 +109,6 @@ def _recent_payments(customer, limit=5):
             "id": str(p.id),
             "date": p.payment_date,
             "amount": p.amount,
-            "tally_sync_status": "synced" if p.is_from_tally else "pending",
         }
         for p in Payment.objects.filter(customer=customer).order_by("-payment_date")[:limit]
     ]
@@ -180,7 +179,6 @@ def customer_orders(customer):
             "amount": o.total_amount,
             "status": o.status,
             "sync_status": o.sync_status,
-            "tally_synced_at": o.tally_synced_at,
         }
         for o in counted.order_by("-created_at")[:10]
     ]
@@ -190,10 +188,6 @@ def customer_orders(customer):
         "pending_orders": pending.count(),
         "avg_order_value": avg_value,
         "recent_orders": recent,
-        "tally_sync_status": {
-            status: counted.filter(sync_status=status).count()
-            for status in ("synced", "pending", "failed")
-        },
     }
 
 
@@ -242,7 +236,6 @@ def customer_payments(customer, today=None):
             "date": p.payment_date,
             "amount": p.amount,
             "type": p.mode,
-            "tally_sync_status": "synced" if p.is_from_tally else "pending",
         }
         for p in Payment.objects.filter(customer=customer).order_by("-payment_date")[:10]
     ]

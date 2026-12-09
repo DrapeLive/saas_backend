@@ -3,6 +3,24 @@
 from django.db import migrations, models
 
 
+class RemoveExistingIndex(migrations.RemoveIndex):
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        table = from_state.apps.get_model(app_label, self.model_name)._meta.db_table
+        with schema_editor.connection.cursor() as cursor:
+            indexes = schema_editor.connection.introspection.get_constraints(cursor, table)
+        if self.name in indexes:
+            super().database_forwards(app_label, schema_editor, from_state, to_state)
+
+
+class AddMissingField(migrations.AddField):
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        table = from_state.apps.get_model(app_label, self.model_name)._meta.db_table
+        with schema_editor.connection.cursor() as cursor:
+            columns = schema_editor.connection.introspection.get_table_description(cursor, table)
+        if self.name not in {column.name for column in columns}:
+            super().database_forwards(app_label, schema_editor, from_state, to_state)
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -10,16 +28,16 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RemoveIndex(
+        RemoveExistingIndex(
             model_name='product',
             name='products_pr_company_3b138a_idx',
         ),
-        migrations.AddField(
+        AddMissingField(
             model_name='product',
             name='minimum_order_qty',
             field=models.PositiveIntegerField(default=1),
         ),
-        migrations.AddField(
+        AddMissingField(
             model_name='product',
             name='order_in_multiples',
             field=models.PositiveIntegerField(default=1),

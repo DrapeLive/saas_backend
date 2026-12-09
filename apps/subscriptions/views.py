@@ -3,8 +3,8 @@
 from datetime import timedelta
 from decimal import Decimal
 
-from django.db import transaction
-from django.utils.timezone import now
+from django.db import IntegrityError, transaction
+from django.utils.timezone import localdate, now
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiTypes,
@@ -27,6 +27,7 @@ from apps.subscriptions.models import (
     Subscription,
     SubscriptionEvent,
     SubscriptionStatus,
+    SubscriptionPayment,
     UsageSnapshot,
 )
 from apps.subscriptions.serializers import (
@@ -34,6 +35,7 @@ from apps.subscriptions.serializers import (
     PlanListSerializer,
     PlanToggleResponseSerializer,
     SeedPlansResponseSerializer,
+    SubscriptionCancelSerializer,
     SubscriptionCreateSerializer,
     SubscriptionDetailSerializer,
     SubscriptionEventSerializer,
@@ -47,7 +49,13 @@ from apps.subscriptions.serializers import (
     UsageSnapshotSerializer,
 )
 from apps.subscriptions.services import (
-    calculate_price,
+    PUBLIC_STATUS,
+    attach_subscription,
+    effective_status,
+    lock_subscription,
+    payment_quote,
+    resume_subscription,
+    set_subscription_status,
     renew_from_payment,
     sync_company_from_subscription,
 )
@@ -171,6 +179,10 @@ class PlanViewSet(GenericViewSet):
         serializer = PlanCreateUpdateSerializer(plan, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        from apps.companies.services import apply_plan_to_company
+
+        for company in Company.objects.filter(subscription__plan=plan, is_deleted=False).select_for_update(of=("self",)):
+            apply_plan_to_company(company, plan)
         # Bug #1 fix: use serializer.instance (updated object), not the stale local variable
         return Response(PlanListSerializer(serializer.instance).data)
 
@@ -186,7 +198,7 @@ class PlanViewSet(GenericViewSet):
         # Prevent deactivating a plan that has active subscriptions
         if plan.is_active:
             active_count = plan.subscriptions.filter(
-                status__in=[SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIAL]
+                status__in=[SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIAL, SubscriptionStatus.GRACE]
             ).count()
             if active_count > 0:
                 return Response(
@@ -218,7 +230,7 @@ class PlanViewSet(GenericViewSet):
     @action(detail=False, methods=["post"], url_path="seed-defaults")
     def seed_defaults(self, request):
         """
-        Seeds the 3 default tiers (Starter / Professional / Enterprise)
+        Seeds the default tiers (Free, Starter, Professional and Enterprise)
         if they don't already exist. Safe to call multiple times.
         """
         created = []
@@ -236,7 +248,7 @@ class PlanViewSet(GenericViewSet):
                 "detail": (
                     f"{len(created)} plan(s) seeded."
                     if created
-                    else "All 3 default plans already exist."
+                    else "All default plans already exist."
                 ),
             }
         )
@@ -289,9 +301,7 @@ class PlanViewSet(GenericViewSet):
         tags=["Subscriptions"],
         summary="Upgrade or downgrade plan",
         description=(
-            "Switches the subscription to another plan, recalculates `price_paid` "
-            "from the billing cycle and discount, sets a fresh billing period and "
-            "marks the company active."
+            "Records a paid change for payment confirmation or applies the Free plan immediately."
         ),
         request=SubscriptionUpgradeSerializer,
         responses={
@@ -304,8 +314,7 @@ class PlanViewSet(GenericViewSet):
         tags=["Subscriptions"],
         summary="Extend subscription period",
         description=(
-            "Manually extends `current_period_end` by N days (trials, goodwill, "
-            "support). Reactivates expired, grace or suspended subscriptions."
+            "Extends an open trial, paid period or grace period."
         ),
         request=SubscriptionExtendSerializer,
         responses={
@@ -317,8 +326,8 @@ class PlanViewSet(GenericViewSet):
     cancel=extend_schema(
         tags=["Subscriptions"],
         summary="Cancel subscription",
-        description="Immediately cancels the subscription and marks the company expired.",
-        request=None,
+        description="Cancels immediately or at the end of the current paid period.",
+        request=SubscriptionCancelSerializer,
         responses={
             200: SubscriptionDetailSerializer,
             400: RESPONSE_400,
@@ -329,8 +338,8 @@ class PlanViewSet(GenericViewSet):
         tags=["Subscriptions"],
         summary="Reactivate subscription",
         description=(
-            "Restores a cancelled, expired, grace or suspended subscription with a "
-            "fresh billing period respecting the existing billing cycle."
+            "Undoes scheduled cancellation or restores a subscription where eligible. "
+            "A paid period that has expired requires payment to resume."
         ),
         request=None,
         responses={
@@ -374,7 +383,7 @@ class SubscriptionViewSet(GenericViewSet):
 
     # GET /api/subscriptions/
     def list(self, request):
-        qs = Subscription.objects.select_related("plan", "company").order_by(
+        qs = Subscription.objects.filter(company__is_deleted=False).select_related("plan", "company").order_by(
             "-created_at"
         )
 
@@ -382,7 +391,11 @@ class SubscriptionViewSet(GenericViewSet):
         tier_f = request.query_params.get("tier")
 
         if status_f:
-            qs = qs.filter(status=status_f)
+            status_f = next((key for key, value in PUBLIC_STATUS.items() if value == status_f), status_f)
+            matching = [sub for sub in qs if effective_status(sub) == status_f]
+            return Response(SubscriptionListSerializer(
+                [sub for sub in matching if not tier_f or sub.plan.tier == tier_f], many=True
+            ).data)
         if tier_f:
             qs = qs.filter(plan__tier=tier_f)
 
@@ -404,33 +417,7 @@ class SubscriptionViewSet(GenericViewSet):
         plan = serializer.context["plan"]
         billing_cycle = serializer.validated_data["billing_cycle"]
 
-        status_val = (
-            SubscriptionStatus.TRIAL
-            if billing_cycle == BillingCycle.TRIAL
-            else SubscriptionStatus.ACTIVE
-        )
-
-        subscription = Subscription(
-            plan=plan,
-            billing_cycle=billing_cycle,
-            status=status_val,
-        )
-        calculate_price(subscription)
-        subscription.setup_periods()
-        subscription.save()
-
-        company.subscription = subscription
-        company.save(update_fields=["subscription"])
-
-        sync_company_from_subscription(subscription)
-
-        SubscriptionEvent.objects.create(
-            subscription=subscription,
-            event_type=SubscriptionEvent.EventType.CREATED,
-            performed_by=request.user,
-            to_plan=plan,
-            notes=f"Created via API for {company.name}",
-        )
+        subscription = attach_subscription(company, plan, billing_cycle, request.user)
 
         return Response(
             SubscriptionDetailSerializer(subscription).data,
@@ -450,224 +437,132 @@ class SubscriptionViewSet(GenericViewSet):
     @action(detail=True, methods=["post"], url_path="upgrade")
     @transaction.atomic
     def upgrade(self, request, pk=None):
-        """
-        Upgrade or downgrade a company's subscription plan.
-        Updates billing cycle, recalculates price_paid with discount,
-        and writes an immutable SubscriptionEvent.
-        """
-        subscription = self._get_subscription(pk)
-        if not subscription:
-            return Response(
-                {"detail": "Subscription not found."}, status=status.HTTP_404_NOT_FOUND
-            )
-
+        subscription = lock_subscription(pk)
+        if subscription is None:
+            return Response({"detail": "Subscription not found."}, status=404)
         serializer = SubscriptionUpgradeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        plan = Plan.objects.get(id=data["plan_id"], is_active=True)
+        previous_plan = subscription.plan
+        if subscription.status == SubscriptionStatus.SUSPENDED:
+            return Response({"detail": "Resume the company before changing its plan."}, status=409)
+        if subscription.cancel_at_period_end:
+            return Response({"detail": "Undo the scheduled cancellation before changing plans."}, status=409)
 
-        old_plan = subscription.plan
-        try:
-            new_plan = Plan.objects.get(id=data["plan_id"])
-        except Plan.DoesNotExist:
-            return Response(
-                {"detail": "Plan not found or has been removed."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-        billing_cycle = data["billing_cycle"]
-        discount_pct = data.get("discount_pct", Decimal(0))
-
-        is_upgrade = new_plan.monthly_price >= old_plan.monthly_price
-
-        today = now().date()
-        subscription.plan = new_plan
-        subscription.billing_cycle = billing_cycle
-        subscription.discount_pct = discount_pct
-        calculate_price(subscription)
-        subscription.status = SubscriptionStatus.ACTIVE
-        subscription.setup_periods(today)
-        subscription.save()
+        if plan.tier == PlanTier.FREE:
+            subscription.plan = plan
+            subscription.billing_cycle = data["billing_cycle"]
+            subscription.price_paid = Decimal(0)
+            subscription.discount_pct = Decimal(0)
+            subscription.pending_plan = None
+            subscription.pending_billing_cycle = ""
+            set_subscription_status(subscription, SubscriptionStatus.ACTIVE, today=localdate())
+            sync_company_from_subscription(subscription, refresh_plan=True)
+            event = SubscriptionEvent.EventType.DOWNGRADED
+        else:
+            subscription.pending_plan = plan
+            subscription.pending_billing_cycle = data["billing_cycle"]
+            subscription.pending_discount_pct = data["discount_pct"]
+            subscription.save()
+            event = SubscriptionEvent.EventType.PLAN_PENDING
 
         SubscriptionEvent.objects.create(
-            subscription=subscription,
-            event_type=(
-                SubscriptionEvent.EventType.UPGRADED
-                if is_upgrade
-                else SubscriptionEvent.EventType.DOWNGRADED
-            ),
-            from_plan=old_plan,
-            to_plan=new_plan,
-            performed_by=request.user,
+            subscription=subscription, event_type=event,
+            from_plan=previous_plan, to_plan=plan, performed_by=request.user,
             notes=data.get("notes", ""),
-            metadata={
-                "billing_cycle": billing_cycle,
-                "discount_pct": str(discount_pct),
-                "price_paid": str(subscription.price_paid),
-            },
         )
-
-        sync_company_from_subscription(subscription)
-
         return Response(SubscriptionDetailSerializer(subscription).data)
 
     # POST /api/subscriptions/<pk>/extend/
     @action(detail=True, methods=["post"], url_path="extend")
     @transaction.atomic
     def extend(self, request, pk=None):
-        """
-        Manually extend a subscription's current_period_end.
-        Used for trial extensions, goodwill extensions, or support resolutions.
-        Reactivates the subscription if it was expired or in grace period.
-        """
-        subscription = self._get_subscription(pk)
-        if not subscription:
-            return Response(
-                {"detail": "Subscription not found."}, status=status.HTTP_404_NOT_FOUND
-            )
-
+        subscription = lock_subscription(pk)
+        if subscription is None:
+            return Response({"detail": "Subscription not found."}, status=404)
         serializer = SubscriptionExtendSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        extend_days = serializer.validated_data["extend_days"]
-        notes = serializer.validated_data.get("notes", "")
-
-        base_date = max(
-            subscription.current_period_end or now().date(),
-            now().date(),
+        if effective_status(subscription) not in (
+            SubscriptionStatus.TRIAL, SubscriptionStatus.ACTIVE, SubscriptionStatus.GRACE
+        ) or subscription.current_period_end is None or subscription.cancel_at_period_end:
+            return Response({"detail": "This subscription has no extendable period."}, status=409)
+        data = serializer.validated_data
+        today = localdate()
+        subscription.current_period_end = max(today, subscription.current_period_end) + timedelta(
+            days=data["extend_days"]
         )
-        subscription.current_period_end = base_date + timedelta(days=extend_days)
-
+        target = SubscriptionStatus.ACTIVE
         if subscription.status == SubscriptionStatus.TRIAL:
+            target = SubscriptionStatus.TRIAL
             subscription.trial_end = subscription.current_period_end
-        elif subscription.status in [
-            SubscriptionStatus.EXPIRED,
-            SubscriptionStatus.GRACE,
-            SubscriptionStatus.SUSPENDED,
-        ]:
-            subscription.status = SubscriptionStatus.ACTIVE
-            subscription.current_period_start = now().date()
-            subscription.grace_period_end = None
-
-        subscription.save(
-            update_fields=[
-                "current_period_end",
-                "status",
-                "trial_end",
-                "current_period_start",
-                "grace_period_end",
-            ]
-        )
-        sync_company_from_subscription(subscription)
-
+        set_subscription_status(subscription, target, today=today)
         SubscriptionEvent.objects.create(
-            subscription=subscription,
-            event_type=SubscriptionEvent.EventType.EXTENDED,
-            performed_by=request.user,
-            notes=notes,
-            metadata={
-                "extend_days": extend_days,
-                "new_period_end": str(subscription.current_period_end),
-            },
+            subscription=subscription, event_type=SubscriptionEvent.EventType.EXTENDED,
+            performed_by=request.user, notes=data.get("notes", ""),
+            metadata={"extend_days": data["extend_days"]},
         )
-
         return Response(SubscriptionDetailSerializer(subscription).data)
 
-    # POST /api/subscriptions/<pk>/cancel/
     @action(detail=True, methods=["post"], url_path="cancel")
     @transaction.atomic
     def cancel(self, request, pk=None):
-        """
-        Cancel a subscription immediately.
-        Marks company as expired and writes a CANCELLED event.
-        """
-        subscription = self._get_subscription(pk)
-        if not subscription:
-            return Response(
-                {"detail": "Subscription not found."}, status=status.HTTP_404_NOT_FOUND
-            )
-
+        subscription = lock_subscription(pk)
+        if subscription is None:
+            return Response({"detail": "Subscription not found."}, status=404)
+        serializer = SubscriptionCancelSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        current = effective_status(subscription)
         if subscription.status == SubscriptionStatus.CANCELLED:
-            return Response(
-                {"detail": "Subscription is already cancelled."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        subscription.status = SubscriptionStatus.CANCELLED
-        subscription.cancelled_at = now()
-        subscription.setup_periods()
-        subscription.save(
-            update_fields=[
-                "status",
-                "cancelled_at",
-                "trial_start",
-                "trial_end",
-                "current_period_start",
-                "current_period_end",
-                "grace_period_end",
-            ]
-        )
-
+            return Response(SubscriptionDetailSerializer(subscription).data)
+        if data["at_period_end"]:
+            if current != SubscriptionStatus.ACTIVE or not subscription.current_period_end:
+                return Response({"detail": "Only an active subscription with a paid period can be scheduled."}, status=409)
+            if subscription.cancel_at_period_end:
+                return Response(SubscriptionDetailSerializer(subscription).data)
+            subscription.cancel_at_period_end = True
+            subscription.save(update_fields=["cancel_at_period_end", "updated_at"])
+            event = SubscriptionEvent.EventType.CANCEL_SCHEDULED
+        else:
+            set_subscription_status(subscription, SubscriptionStatus.CANCELLED, today=localdate())
+            event = SubscriptionEvent.EventType.CANCELLED
         SubscriptionEvent.objects.create(
-            subscription=subscription,
-            event_type=SubscriptionEvent.EventType.CANCELLED,
-            performed_by=request.user,
-            notes=request.data.get("notes", ""),
+            subscription=subscription, event_type=event, performed_by=request.user,
+            notes=data.get("notes", ""),
         )
-
-        sync_company_from_subscription(subscription)
-
         return Response(SubscriptionDetailSerializer(subscription).data)
 
-    # POST /api/subscriptions/<pk>/reactivate/
     @action(detail=True, methods=["post"], url_path="reactivate")
     @transaction.atomic
     def reactivate(self, request, pk=None):
-        """
-        Reactivate a cancelled, expired, or suspended subscription.
-        Sets a fresh 30-day period from today.
-        """
-        subscription = self._get_subscription(pk)
-        if not subscription:
-            return Response(
-                {"detail": "Subscription not found."}, status=status.HTTP_404_NOT_FOUND
-            )
-
-        reactivatable = [
-            SubscriptionStatus.CANCELLED,
-            SubscriptionStatus.EXPIRED,
-            SubscriptionStatus.SUSPENDED,
-            SubscriptionStatus.GRACE,
-        ]
-        if subscription.status not in reactivatable:
-            return Response(
-                {
-                    "detail": f"Subscription with status '{subscription.status}' cannot be reactivated."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        today = now().date()
-        subscription.status = SubscriptionStatus.ACTIVE
-        subscription.setup_periods(today)
-        subscription.save(
-            update_fields=[
-                "status",
-                "trial_start",
-                "trial_end",
-                "current_period_start",
-                "current_period_end",
-                "grace_period_end",
-                "cancelled_at",
-            ]
-        )
-
+        subscription = lock_subscription(pk)
+        if subscription is None:
+            return Response({"detail": "Subscription not found."}, status=404)
+        current = effective_status(subscription)
+        today = localdate()
+        if subscription.cancel_at_period_end and current == SubscriptionStatus.ACTIVE:
+            subscription.cancel_at_period_end = False
+            subscription.save(update_fields=["cancel_at_period_end", "updated_at"])
+            event = SubscriptionEvent.EventType.CANCEL_REVOKED
+        elif current == SubscriptionStatus.SUSPENDED:
+            resume_subscription(subscription, today)
+            event = SubscriptionEvent.EventType.REACTIVATED
+        elif current in (SubscriptionStatus.CANCELLED, SubscriptionStatus.EXPIRED):
+            subscription.cancel_at_period_end = False
+            subscription.cancelled_at = None
+            target = SubscriptionStatus.PENDING_PAYMENT
+            if subscription.plan.tier == PlanTier.FREE:
+                target = SubscriptionStatus.ACTIVE
+            elif subscription.current_period_end and today < subscription.current_period_end:
+                target = SubscriptionStatus.TRIAL if subscription.billing_cycle == BillingCycle.TRIAL else SubscriptionStatus.ACTIVE
+            set_subscription_status(subscription, target, today=today)
+            event = SubscriptionEvent.EventType.REACTIVATED
+        else:
+            return Response({"detail": "This subscription cannot be reactivated."}, status=409)
         SubscriptionEvent.objects.create(
-            subscription=subscription,
-            event_type=SubscriptionEvent.EventType.REACTIVATED,
-            performed_by=request.user,
-            notes=request.data.get("notes", ""),
+            subscription=subscription, event_type=event, performed_by=request.user,
         )
-
-        sync_company_from_subscription(subscription)
-
         return Response(SubscriptionDetailSerializer(subscription).data)
 
     # GET /api/subscriptions/<pk>/events/
@@ -718,13 +613,16 @@ class SubscriptionPaymentViewSet(GenericViewSet):
             return SubscriptionPaymentListSerializer
         return SubscriptionPaymentDetailSerializer
 
-    def _get_payment(self, pk):
+    def _get_payment(self, pk, *, lock=False):
         from apps.subscriptions.models import SubscriptionPayment
 
         try:
-            return SubscriptionPayment.objects.select_related(
+            qs = SubscriptionPayment.objects.select_related(
                 "subscription__company", "subscription__plan", "recorded_by"
-            ).get(pk=pk)
+            ).filter(subscription__company__is_deleted=False)
+            if lock:
+                qs = qs.select_for_update(of=("self",))
+            return qs.get(pk=pk)
         except SubscriptionPayment.DoesNotExist:
             return None
 
@@ -746,7 +644,36 @@ class SubscriptionPaymentViewSet(GenericViewSet):
     def create(self, request):
         serializer = SubscriptionPaymentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        payment = serializer.save(recorded_by=request.user)
+        data = serializer.validated_data
+        subscription = lock_subscription(data["subscription"].pk)
+        if subscription is None:
+            return Response({"detail": "Subscription not found."}, status=404)
+        existing = SubscriptionPayment.objects.filter(idempotency_key=data["idempotency_key"]).first()
+        if existing:
+            if (
+                existing.subscription_id != subscription.id
+                or existing.amount != data["amount"]
+                or existing.currency != data.get("currency", "INR")
+                or existing.payment_method != data["payment_method"]
+                or existing.provider != data.get("provider", "")
+                or existing.provider_payment_id != data.get("provider_payment_id", "")
+            ):
+                return Response({"detail": "This payment key is already in use."}, status=409)
+            return Response(SubscriptionPaymentDetailSerializer(existing).data)
+        if effective_status(subscription) in (
+            SubscriptionStatus.CANCELLED, SubscriptionStatus.SUSPENDED
+        ) or subscription.cancel_at_period_end:
+            return Response({"detail": "This subscription cannot accept a payment."}, status=409)
+        if (subscription.pending_plan or subscription.plan).tier == PlanTier.FREE:
+            return Response({"detail": "The Free plan does not require payment."}, status=400)
+        quote = payment_quote(subscription)
+        if data["amount"] != Decimal(quote["amount"]):
+            return Response({"amount": [f"The amount due is {quote['amount']} INR."]}, status=400)
+        try:
+            with transaction.atomic():
+                payment = serializer.save(recorded_by=request.user, billing_quote=quote)
+        except IntegrityError:
+            return Response({"detail": "This payment key is already in use."}, status=409)
         return Response(
             SubscriptionPaymentDetailSerializer(payment).data,
             status=status.HTTP_201_CREATED,
@@ -763,36 +690,37 @@ class SubscriptionPaymentViewSet(GenericViewSet):
     @action(detail=True, methods=["post"], url_path="confirm")
     @transaction.atomic
     def confirm(self, request, pk=None):
-        from django.utils.timezone import now
-
-        from apps.subscriptions.models import SubscriptionPaymentStatus
+        from apps.subscriptions.models import SubscriptionPaymentStatus as PaymentStatus
 
         payment = self._get_payment(pk)
-        if not payment:
-            return Response(
-                {"detail": "Payment not found."}, status=status.HTTP_404_NOT_FOUND
-            )
-        if payment.status == SubscriptionPaymentStatus.SUCCEEDED:
+        subscription = lock_subscription(payment.subscription_id) if payment else None
+        if subscription is None:
+            return Response({"detail": "Payment not found."}, status=404)
+        payment = self._get_payment(pk, lock=True)
+        if payment.status == PaymentStatus.SUCCEEDED:
             return Response(SubscriptionPaymentDetailSerializer(payment).data)
-        if payment.status in (
-            SubscriptionPaymentStatus.REFUNDED,
-            SubscriptionPaymentStatus.FAILED,
+        if payment.status != PaymentStatus.PENDING:
+            return Response({"detail": "Only pending payments can be confirmed."}, status=409)
+        current_quote = payment_quote(subscription)
+        if (
+            effective_status(subscription) in (SubscriptionStatus.CANCELLED, SubscriptionStatus.SUSPENDED)
+            or subscription.cancel_at_period_end
+            or (payment.billing_quote and payment.billing_quote != current_quote)
+            or payment.amount != Decimal(current_quote["amount"])
+            or payment.currency != "INR"
         ):
-            return Response(
-                {"detail": "Only pending payments can be confirmed."},
-                status=status.HTTP_409_CONFLICT,
-            )
-        payment.status = SubscriptionPaymentStatus.SUCCEEDED
+            return Response({"detail": "The payment no longer matches the eligible plan or amount."}, status=409)
+
+        payment.status = PaymentStatus.SUCCEEDED
         payment.paid_at = now()
         payment.notes = request.data.get("notes", payment.notes)
-        payment.save(update_fields=["status", "paid_at", "notes", "updated_at"])
-        renew_from_payment(payment.subscription, payment)
-        from apps.subscriptions.models import SubscriptionEvent
-
+        payment.billing_quote = current_quote
+        payment.save(update_fields=["status", "paid_at", "notes", "billing_quote", "updated_at"])
+        previous_plan = subscription.plan
+        renew_from_payment(subscription, payment, current_quote)
         SubscriptionEvent.objects.create(
-            subscription=payment.subscription,
-            event_type=SubscriptionEvent.EventType.RENEWED,
-            performed_by=request.user,
+            subscription=subscription, event_type=SubscriptionEvent.EventType.RENEWED,
+            performed_by=request.user, from_plan=previous_plan, to_plan=subscription.plan,
             notes=payment.notes,
             metadata={"payment_id": str(payment.id), "amount": str(payment.amount)},
         )
@@ -817,7 +745,7 @@ class SubscriptionPaymentViewSet(GenericViewSet):
     ):
         from apps.subscriptions.models import SubscriptionPaymentStatus
 
-        payment = self._get_payment(pk)
+        payment = self._get_payment(pk, lock=True)
         if not payment:
             return Response(
                 {"detail": "Payment not found."}, status=status.HTTP_404_NOT_FOUND
@@ -885,6 +813,8 @@ class MySubscriptionViewSet(GenericViewSet):
     # GET /api/my-subscription/
     def list(self, request):
         subscription = self._get_subscription(request)
+        if not subscription and request.user.company and request.user.company.status == "pending":
+            return Response({"status": "pending", "lifecycle_status": "pending"})
         if not subscription:
             return Response(
                 {"detail": "No subscription found for your company."},

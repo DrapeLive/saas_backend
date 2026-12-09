@@ -1,4 +1,3 @@
-from datetime import timedelta
 from typing import ClassVar
 
 from django.db import models
@@ -26,6 +25,7 @@ class SubscriptionStatus(models.TextChoices):
     EXPIRED = "expired", "Expired"
     CANCELLED = "cancelled", "Cancelled"
     SUSPENDED = "suspended", "Suspended"
+    PENDING_PAYMENT = "pending_payment", "Awaiting payment"
 
 
 class Plan(UUIDModel, TimeStampedModel):
@@ -50,7 +50,6 @@ class Plan(UUIDModel, TimeStampedModel):
     )
 
     # Feature flags (unlocked by tier)
-    tally_sync_enabled = models.BooleanField(default=False)
     whatsapp_enabled = models.BooleanField(default=False)
     gst_verify_enabled = models.BooleanField(default=False)
     analytics_advanced = models.BooleanField(default=False)
@@ -83,7 +82,6 @@ class Plan(UUIDModel, TimeStampedModel):
                 "max_products": 100,
                 "max_orders_per_month": 50,
                 "storage_gb": 10,
-                "tally_sync_enabled": False,
                 "whatsapp_enabled": False,
                 "display_order": 0,
             },
@@ -98,7 +96,6 @@ class Plan(UUIDModel, TimeStampedModel):
                 "max_products": 500,
                 "max_orders_per_month": 200,
                 "storage_gb": 50,
-                "tally_sync_enabled": False,
                 "whatsapp_enabled": False,
                 "display_order": 1,
             },
@@ -113,7 +110,6 @@ class Plan(UUIDModel, TimeStampedModel):
                 "max_products": 2000,
                 "max_orders_per_month": 1000,
                 "storage_gb": 200,
-                "tally_sync_enabled": True,
                 "whatsapp_enabled": True,
                 "gst_verify_enabled": True,
                 "analytics_advanced": True,
@@ -131,7 +127,6 @@ class Plan(UUIDModel, TimeStampedModel):
                 "max_products": 0,
                 "max_orders_per_month": 0,
                 "storage_gb": 1024,
-                "tally_sync_enabled": True,
                 "whatsapp_enabled": True,
                 "gst_verify_enabled": True,
                 "analytics_advanced": True,
@@ -163,6 +158,19 @@ class Subscription(UUIDModel, TimeStampedModel):
     current_period_end = models.DateField(null=True, blank=True)
     grace_period_end = models.DateField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancel_at_period_end = models.BooleanField(default=False)
+    suspended_from_status = models.CharField(max_length=15, blank=True)
+    pending_plan = models.ForeignKey(
+        Plan, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    pending_billing_cycle = models.CharField(
+        max_length=10,
+        choices=BillingCycle.choices,
+        blank=True,
+    )
+    pending_discount_pct = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0
+    )
 
     price_paid = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     discount_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
@@ -183,61 +191,20 @@ class Subscription(UUIDModel, TimeStampedModel):
         return f"Sub [{self.plan.tier}] status={self.status}"
 
     @property
+    def lifecycle_status(self):
+        from apps.subscriptions.services import PUBLIC_STATUS, effective_status
+
+        status = effective_status(self)
+        return PUBLIC_STATUS.get(status, status)
+
+    @property
     def is_usable(self):
-        return self.status in (
-            SubscriptionStatus.TRIAL,
-            SubscriptionStatus.ACTIVE,
-            SubscriptionStatus.GRACE,
-        )
+        return self.lifecycle_status in ("trialing", "active", "past_due")
 
     @property
     def cycle_days(self):
         """Number of days in the current billing cycle (30 monthly, 365 yearly)."""
         return 365 if self.billing_cycle == BillingCycle.YEARLY else 30
-
-    def setup_periods(self, today=None):
-        """
-        Populate the subscription period fields from the current status, billing
-        cycle and plan trial length.
-
-        - TRIAL  → sets trial_start / trial_end (+ current period mirrors the trial)
-        - ACTIVE → sets current_period_start / current_period_end from the cycle
-        - GRACE  → sets current period + grace_period_end
-        - others → clears all period fields
-        """
-        from django.utils.timezone import now
-
-        from apps.subscriptions.models import SubscriptionStatus
-
-        today = today or now().date()
-
-        if self.status == SubscriptionStatus.TRIAL:
-            self.trial_start = today
-            self.trial_end = today + timedelta(days=self.plan.trial_days)
-            self.current_period_start = today
-            self.current_period_end = self.trial_end
-            self.grace_period_end = None
-            self.cancelled_at = None
-            return
-
-        if self.status in (SubscriptionStatus.ACTIVE, SubscriptionStatus.GRACE):
-            self.trial_start = None
-            self.trial_end = None
-            self.current_period_start = today
-            self.current_period_end = today + timedelta(days=self.cycle_days)
-            if self.status == SubscriptionStatus.GRACE:
-                self.grace_period_end = self.current_period_end + timedelta(days=7)
-            else:
-                self.grace_period_end = None
-            self.cancelled_at = None
-            return
-
-        # CANCELLED / EXPIRED / SUSPENDED: clear active period fields
-        self.trial_start = None
-        self.trial_end = None
-        self.current_period_start = None
-        self.current_period_end = None
-        self.grace_period_end = None
 
 
 class SubscriptionEvent(UUIDModel):
@@ -252,6 +219,9 @@ class SubscriptionEvent(UUIDModel):
         CANCELLED = "cancelled", "Cancelled"
         EXTENDED = "extended", "Extended (Manual)"
         REACTIVATED = "reactivated", "Reactivated"
+        CANCEL_SCHEDULED = "cancel_scheduled", "Cancellation scheduled"
+        CANCEL_REVOKED = "cancel_revoked", "Cancellation revoked"
+        PLAN_PENDING = "plan_pending", "Plan change awaiting payment"
 
     subscription = models.ForeignKey(
         Subscription, on_delete=models.CASCADE, related_name="events"
@@ -298,6 +268,7 @@ class SubscriptionPayment(UUIDModel, TimeStampedModel):
     provider_payment_id = models.CharField(max_length=150, blank=True)
     idempotency_key = models.CharField(max_length=100, unique=True)
     paid_at = models.DateTimeField(null=True, blank=True)
+    billing_quote = models.JSONField(default=dict, blank=True)
     notes = models.TextField(blank=True)
     recorded_by = models.ForeignKey(
         "accounts.User", null=True, on_delete=models.SET_NULL, related_name="+"

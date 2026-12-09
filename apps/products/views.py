@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from apps.subscriptions.entitlements import require_capacity, require_upload_capacity
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.permissions import CompanyApproved, IsAdminOrSubAdmin, IsCompanyStaff
 from apps.sub_admin.permissions import ModulePermission
@@ -90,7 +91,9 @@ class CategoryViewSet(GenericViewSet):
 
     def retrieve(self, request, pk=None):
         company = self._get_company(request)
-        obj = self._get_obj(pk, company)
+        obj = scope_category_queryset(
+            request.user, Category.objects.filter(pk=pk, company=company, is_deleted=False)
+        ).first()
         if not obj:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(CategorySerializer(obj).data)
@@ -283,14 +286,8 @@ class ProductViewSet(GenericViewSet):
 
         category_f = request.query_params.get("category")
         search = request.query_params.get("search")
-        low_stock = request.query_params.get("low_stock")
-
         if category_f:
             qs = qs.filter(category_id=category_f)
-        if low_stock:
-            qs = qs.filter(
-                total_stock__lte=F("color_variants__sizes__reorder_level")
-            ).distinct()
         if search:
             qs = qs.filter(
                 Q(name__icontains=search)
@@ -366,7 +363,9 @@ class ProductViewSet(GenericViewSet):
     def retrieve(self, request, pk=None):
         company = self._get_company(request)
         product = (
-            Product.objects.filter(pk=pk, company=company, is_deleted=False)
+            scope_product_queryset(
+                request.user, Product.objects.filter(pk=pk, company=company, is_deleted=False)
+            )
             .select_related("category", "size_chart")
             .prefetch_related("color_variants__sizes")
             .first()
@@ -385,6 +384,8 @@ class ProductViewSet(GenericViewSet):
             data=request.data, context={"request": request, "company": company}
         )
         serializer.is_valid(raise_exception=True)
+        require_capacity(company, "products")
+        require_upload_capacity(company, serializer.validated_data)
         product = serializer.save(company=company)
         return Response(
             ProductDetailSerializer(product, context={"request": request}).data,
@@ -538,6 +539,7 @@ class ColorVariantViewSet(GenericViewSet):
             )
         serializer = ColorVariantCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        require_upload_capacity(company, serializer.validated_data)
         variant = serializer.save(product=product)
         self._refresh_product_stock(product)
         return Response(
@@ -566,6 +568,7 @@ class ColorVariantViewSet(GenericViewSet):
             variant, data=request.data, partial=True
         )
         serializer.is_valid(raise_exception=True)
+        require_upload_capacity(company, serializer.validated_data, replaced=variant.image)
         serializer.save()
         return Response(
             ColorVariantDetailSerializer(

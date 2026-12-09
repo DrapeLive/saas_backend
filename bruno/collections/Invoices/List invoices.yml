@@ -176,7 +176,6 @@ examples:
               "total_amount": "",
               "amount_paid": "",
               "amount_due": "",
-              "days_overdue": 0,
-              "tally_synced_at": ""
+              "days_overdue": 0
             }
           ]

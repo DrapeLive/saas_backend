@@ -1,7 +1,6 @@
-import logging
-
 from celery import shared_task
 from django.db import transaction
+from django.db.models import Q
 from django.utils.timezone import localdate
 
 from apps.subscriptions.models import (
@@ -9,72 +8,42 @@ from apps.subscriptions.models import (
     SubscriptionEvent,
     SubscriptionStatus,
 )
-from apps.subscriptions.services import set_subscription_status
+from apps.subscriptions.services import (
+    effective_status,
+    lock_subscription,
+    set_subscription_status,
+)
 
-logger = logging.getLogger(__name__)
+S = SubscriptionStatus
+EVENTS = {
+    S.GRACE: SubscriptionEvent.EventType.GRACE,
+    S.EXPIRED: SubscriptionEvent.EventType.EXPIRED,
+    S.CANCELLED: SubscriptionEvent.EventType.CANCELLED,
+}
 
 
 @shared_task
 def transition_expired_subscriptions():
-    """Move elapsed subscriptions through grace and expiry once per day."""
     today = localdate()
-    transitioned = 0
-
-    for subscription_id in Subscription.objects.filter(
-        status__in=[SubscriptionStatus.TRIAL, SubscriptionStatus.ACTIVE],
-        current_period_end__lt=today,
-    ).values_list("id", flat=True):
+    due = Subscription.objects.filter(
+        Q(status__in=(S.TRIAL, S.ACTIVE), current_period_end__lte=today)
+        | Q(status=S.TRIAL, trial_end__lte=today)
+        | Q(status=S.GRACE, grace_period_end__lte=today),
+        company__is_deleted=False,
+    ).values_list("pk", flat=True)
+    count = 0
+    for pk in due.iterator():
         with transaction.atomic():
-            subscription = (
-                Subscription.objects.select_for_update()
-                .select_related("plan", "company")
-                .get(pk=subscription_id)
-            )
-            if (
-                subscription.status not in (
-                    SubscriptionStatus.TRIAL,
-                    SubscriptionStatus.ACTIVE,
-                )
-                or not subscription.current_period_end
-                or subscription.current_period_end >= today
-            ):
+            subscription = lock_subscription(pk)
+            if subscription is None:
                 continue
-            set_subscription_status(
-                subscription, SubscriptionStatus.GRACE, today=today
-            )
+            target = effective_status(subscription, today)
+            if target == subscription.status:
+                continue
+            set_subscription_status(subscription, target, today=today)
             SubscriptionEvent.objects.create(
                 subscription=subscription,
-                event_type=SubscriptionEvent.EventType.GRACE,
-                notes="Automatically moved to grace period after period expiry.",
+                event_type=EVENTS[target],
             )
-            transitioned += 1
-
-    for subscription_id in Subscription.objects.filter(
-        status=SubscriptionStatus.GRACE,
-        grace_period_end__lt=today,
-    ).values_list("id", flat=True):
-        with transaction.atomic():
-            subscription = (
-                Subscription.objects.select_for_update()
-                .select_related("plan", "company")
-                .get(pk=subscription_id)
-            )
-            if (
-                subscription.status != SubscriptionStatus.GRACE
-                or not subscription.grace_period_end
-                or subscription.grace_period_end >= today
-            ):
-                continue
-            set_subscription_status(
-                subscription, SubscriptionStatus.EXPIRED, today=today
-            )
-            SubscriptionEvent.objects.create(
-                subscription=subscription,
-                event_type=SubscriptionEvent.EventType.EXPIRED,
-                notes="Automatically expired after grace period ended.",
-            )
-            transitioned += 1
-
-    if transitioned:
-        logger.info("Transitioned %s subscription(s)", transitioned)
-    return transitioned
+            count += 1
+    return count

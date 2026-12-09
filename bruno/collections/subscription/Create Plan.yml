@@ -21,7 +21,6 @@ http:
         "max_products": 100,
         "max_orders_per_month": 50,
         "storage_gb": 10,
-        "tally_sync_enabled": false,
         "whatsapp_enabled": false,
         "gst_verify_enabled": false,
         "analytics_advanced": true,

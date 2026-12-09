@@ -1,4 +1,4 @@
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.utils.timezone import now
 from drf_spectacular.utils import (
@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
 from apps.accounts.authentication import CustomJWTAuthentication
+from apps.subscriptions.entitlements import EntitlementError, require_feature
 from apps.accounts.permissions import IsAdmin, IsAdminOrSubAdmin
 from apps.core.openapi import DETAIL_RESPONSE_200, RESPONSE_400, RESPONSE_403, RESPONSE_404
 from apps.notifications.models import (
@@ -32,7 +33,6 @@ from apps.notifications.serializers import (
     NotificationTemplateDetailSerializer,
     NotificationTemplateListSerializer,
 )
-from apps.notifications.tasks import send_push_notification_task
 
 
 @extend_schema_view(
@@ -228,20 +228,9 @@ class NotificationViewSet(GenericViewSet):
         company = self._get_company(request)
         serializer = NotificationSendSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        # tasks.send_manual_notification.delay(
-        #     company_id=str(company.id),
-        #     **serializer.validated_data,
-        # )
-        recipient_count = len(
-            serializer.validated_data.get("recipient_ids", [])
-            or serializer.validated_data.get("recipient_phones", [])
-        )
-        return Response(
-            {
-                "detail": f"Notification queued for {recipient_count} recipient(s).",
-                "channel": serializer.validated_data["channel"],
-            }
-        )
+        if serializer.validated_data["channel"] == "whatsapp":
+            require_feature(company, "whatsapp_enabled", "WhatsApp notifications")
+        raise EntitlementError("CHANNEL_UNAVAILABLE", "This notification channel is not configured.", status_code=503)
 
     # POST /api/notifications/retry/
     @action(
@@ -250,8 +239,7 @@ class NotificationViewSet(GenericViewSet):
     def retry(self, request):
         serializer = NotificationRetrySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        # tasks.retry_notification.delay(str(serializer.validated_data["notification_id"]))
-        return Response({"detail": "Notification queued for retry."})
+        raise EntitlementError("CHANNEL_UNAVAILABLE", "Notification retry is unavailable for this channel.", status_code=503)
 
 
 @extend_schema_view(
@@ -295,17 +283,20 @@ class FCMDeviceViewSet(GenericViewSet):
         fcm_token = serializer.validated_data["fcm_token"]
         platform = serializer.validated_data.get("platform", "android")
 
-        obj, created = FCMDevice.objects.update_or_create(
-            user=request.user,
-            device_id=device_id,
-            defaults={
-                "fcm_token": fcm_token,
-                "platform": platform,
-                "is_active": True,
-            },
-        )
+        try:
+            with transaction.atomic():
+                FCMDevice.objects.filter(
+                    Q(fcm_token=fcm_token) | Q(device_id=device_id), is_active=True,
+                ).exclude(user=request.user, device_id=device_id).update(is_active=False)
+                obj, created = FCMDevice.objects.update_or_create(
+                    user=request.user,
+                    device_id=device_id,
+                    defaults={"fcm_token": fcm_token, "platform": platform, "is_active": True},
+                )
+        except IntegrityError:
+            return Response({"detail": "Device registration changed. Retry registration."}, status=409)
         return Response(
-            {"detail": "FCM device registered.", "created": created},
+            {"id": obj.pk, "detail": "FCM device registered.", "created": created},
             status=status.HTTP_200_OK,
         )
 

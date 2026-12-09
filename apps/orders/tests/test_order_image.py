@@ -6,7 +6,7 @@ from rest_framework_simplejwt.tokens import AccessToken
 from apps.accounts.models import RoleType, User
 from apps.companies.models import Company, CompanySettings
 from apps.customers.models import CustomerProfile
-from apps.orders.models import Order, OrderStatus
+from apps.orders.models import Order, OrderItem, OrderStatus
 from apps.products.models import (
     Category,
     ColorVariant,
@@ -87,8 +87,6 @@ class OrderItemImageUrlTests(TestCase):
             status=OrderStatus.PACKED,
             total_amount=200.00,
         )
-        from apps.orders.models import OrderItem
-
         self.order_item = OrderItem.objects.create(
             order=self.order,
             variant_size=self.variant,
@@ -116,7 +114,7 @@ class OrderItemImageUrlTests(TestCase):
         item = items[0]
         self.assertIn("image_url", item)
         self.assertIsNotNone(item["image_url"])
-        self.assertTrue(item["image_url"].endswith("/media/variants/blue.png"))
+        self.assertTrue(item["image_url"].endswith(self.color.image.url))
 
     def test_order_detail_image_url_is_null_when_no_image(self):
         # Create another color variant without an image

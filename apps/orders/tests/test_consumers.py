@@ -1,4 +1,4 @@
-from asgiref.sync import async_to_sync
+import asyncio
 from channels.testing import WebsocketCommunicator
 from django.test import TransactionTestCase
 from rest_framework_simplejwt.tokens import AccessToken
@@ -24,7 +24,7 @@ class OrderConsumerTests(OrderFixtureMixin, TransactionTestCase):
             application,
             f"/ws/orders/?token={self.token}&company_id={self.company.id}",
         )
-        connected, _ = await communicator.connect()
+        connected, _ = await communicator.connect(timeout=5)
         self.assertTrue(connected)
 
         hello = await communicator.receive_json_from(timeout=2)
@@ -86,14 +86,14 @@ class OrderConsumerTests(OrderFixtureMixin, TransactionTestCase):
         await communicator.disconnect()
 
     def test_websocket_draft_round_trip(self):
-        async_to_sync(self._draft_round_trip)()
+        asyncio.run(self._draft_round_trip())
 
     async def _unknown_action(self):
         communicator = WebsocketCommunicator(
             application,
             f"/ws/orders/?token={self.token}&company_id={self.company.id}",
         )
-        connected, _ = await communicator.connect()
+        connected, _ = await communicator.connect(timeout=5)
         self.assertTrue(connected)
         await communicator.receive_json_from(timeout=2)
 
@@ -106,4 +106,4 @@ class OrderConsumerTests(OrderFixtureMixin, TransactionTestCase):
         await communicator.disconnect()
 
     def test_unknown_action_is_rejected(self):
-        async_to_sync(self._unknown_action)()
+        asyncio.run(self._unknown_action())

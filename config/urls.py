@@ -10,6 +10,7 @@ from drf_spectacular.views import (
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    path("api/mobile-sync/", include("apps.mobile_sync.urls")),
     # OpenAPI schema + docs
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path(
@@ -49,13 +50,6 @@ urlpatterns = [
                 path("", include("apps.payments.urls", namespace="payments")),
                 # Commissions
                 path("", include("apps.commissions.urls", namespace="commissions")),
-                # Tally Integration
-                path(
-                    "",
-                    include(
-                        "apps.tally_integrations.urls", namespace="tally_integration"
-                    ),
-                ),
                 # Notifications
                 path("", include("apps.notifications.urls", namespace="notifications")),
                 # Sub Admins

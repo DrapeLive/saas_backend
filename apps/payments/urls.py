@@ -17,7 +17,7 @@ urlpatterns = [
     #          Queues WhatsApp receipt notification
     #
     # GET    /api/payments/<pk>/         Payment detail
-    # DELETE /api/payments/<pk>/         Delete (Tally-synced payments blocked)
+    # DELETE /api/payments/<pk>/         Delete (imported payments blocked)
     path(
         "payments/",
         PaymentViewSet.as_view({"get": "list", "post": "create"}),

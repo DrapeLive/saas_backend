@@ -42,12 +42,12 @@ INSTALLED_APPS = [
     "apps.invoices",
     "apps.notifications",
     "apps.orders",
+    "apps.mobile_sync",
     "apps.payments",
     "apps.products",
     "apps.reports",
     "apps.subscriptions",
     "apps.sub_admin",
-    "apps.tally_integrations",
     "apps.companies",
 ]
 
@@ -162,7 +162,7 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": (
         "REST API for the Lable platform — a multi-tenant textile "
         "wholesale management suite covering customers, products, inventory, "
-        "orders, dispatch, invoicing, payments, commissions and Tally sync.\n\n"
+        "orders, dispatch, invoicing, payments, commissions.\n\n"
         "### Authentication\n"
         "All endpoints except **Authentication** (login / signup / refresh / "
         "password reset) require a bearer token:\n\n"
@@ -264,10 +264,6 @@ SPECTACULAR_SETTINGS = {
             "description": "Read-only audit trail of company activity.",
         },
         {
-            "name": "Tally Integration",
-            "description": "Tally sync logs, ledger mappings and connection actions.",
-        },
-        {
             "name": "Admin",
             "description": "Company admin dashboards, analytics and business stats.",
         },
@@ -318,9 +314,6 @@ SPECTACULAR_SETTINGS = {
         "NotificationChannelEnum": "apps.notifications.models.NotificationChannel",
         "NotificationStatusEnum": "apps.notifications.models.NotificationStatus",
         "NotificationTemplateEventTypeEnum": "apps.notifications.models.NotificationTemplate.EventType",
-        # Tally
-        "TallyDirectionEnum": "apps.tally_integrations.models.TallySyncLog.Direction",
-        "TallySyncStatusEnum": "apps.tally_integrations.models.TallySyncLog.SyncStatus",
     },
 }
 
@@ -374,13 +367,35 @@ CORS_ALLOW_HEADERS = [
 # Celery
 # ---------------------------------------------------------------------------
 REDIS_URL = config("REDIS_URL", default="redis://localhost:6379/0")
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    "mobile_sync": (
+        {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+        if TESTING else {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "lable-mobile",
+            "OPTIONS": {"socket_connect_timeout": 1, "socket_timeout": 1},
+        }
+    ),
+}
 CELERY_BROKER_URL = config("CELERY_BROKER_URL", default=REDIS_URL)
 CELERY_RESULT_BACKEND = config("CELERY_RESULT_BACKEND", default=CELERY_BROKER_URL)
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = "UTC"
+MOBILE_SYNC_ENABLED = config("MOBILE_SYNC_ENABLED", default=DEBUG, cast=bool)
+
 CELERY_BEAT_SCHEDULE = {
+    "publish-mobile-changes": {
+        "task": "apps.mobile_sync.tasks.publish_mobile_changes",
+        "schedule": 5.0,
+    },
+    "prune-mobile-changes": {
+        "task": "apps.mobile_sync.tasks.prune_mobile_changes",
+        "schedule": 86400.0,
+    },
     "expire-draft-orders": {
         "task": "apps.orders.tasks.expire_drafts_task",
         "schedule": 60.0,
@@ -418,6 +433,8 @@ ORDER_EMPTY_DRAFT_TTL_SECONDS = config(
 # file path in ``FIREBASE_CREDENTIALS_PATH``. Never commit the credentials file.
 FIREBASE_CREDENTIALS_JSON = config("FIREBASE_CREDENTIALS_JSON", default=None)
 FIREBASE_CREDENTIALS_PATH = config("FIREBASE_CREDENTIALS_PATH", default=None)
+GSTIN_API_KEY = config("GSTIN_API_KEY", default="")
+
 NOTIFICATIONS_PUSH_ENABLED = config("NOTIFICATIONS_PUSH_ENABLED", default=True, cast=bool)
 
 if TESTING:
@@ -477,6 +494,7 @@ AWS_QUERYSTRING_AUTH = True
 AWS_DEFAULT_ACL = None
 AWS_S3_ADDRESSING_STYLE = "path"
 AWS_S3_SIGNATURE_VERSION = "s3v4"
+AWS_S3_FILE_OVERWRITE = False
 AWS_S3_OBJECT_PARAMETERS = {
     "CacheControl": "public, max-age=31536000, immutable",
 }
@@ -529,6 +547,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # Test overrides (must come after all settings are defined)
 # ---------------------------------------------------------------------------
 if TESTING:
+    STORAGES["default"] = {"BACKEND": "django.core.files.storage.InMemoryStorage"}
     REST_FRAMEWORK["DEFAULT_THROTTLE_CLASSES"] = []
     REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {
         k: None for k in REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]

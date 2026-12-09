@@ -14,6 +14,8 @@ from apps.accounts.models import (
 )
 from apps.companies.models import Company, CompanySettings
 from apps.products.models import Category
+from apps.subscriptions.models import BillingCycle, Plan, PlanTier
+from apps.subscriptions.services import attach_subscription
 
 
 class PermissionFixtureMixin:
@@ -31,6 +33,8 @@ class PermissionFixtureMixin:
             order_auto_confirm=False,
             credit_block_on_exceed=False,
         )
+        attach_subscription(self.company, Plan.objects.get(tier=PlanTier.FREE), BillingCycle.MONTHLY, None)
+
         self.admin = User.objects.create_user(
             email="admin@acme.test",
             password="Str0ngPass!23",
