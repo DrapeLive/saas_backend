@@ -161,4 +161,4 @@ examples:
             "detail": ""
           }
 
-docs: Switches the subscription to another plan, recalculates `price_paid` from the billing cycle and discount, sets a fresh billing period and marks the company active.
+docs: Applies the selected plan and billing cycle immediately and marks the company active. A confirmed renewal payment renews the subscription.

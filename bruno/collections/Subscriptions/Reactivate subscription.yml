@@ -125,4 +125,4 @@ examples:
             "detail": ""
           }
 
-docs: Restores a cancelled, expired, grace or suspended subscription with a fresh billing period respecting the existing billing cycle.
+docs: Undoes a scheduled cancellation or restores an eligible subscription. An expired or canceled paid subscription resumes after a confirmed renewal payment or an explicit plan assignment.

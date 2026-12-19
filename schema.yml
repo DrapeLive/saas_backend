@@ -6154,7 +6154,6 @@ paths:
           - cancelled
           - expired
           - grace
-          - pending_payment
           - suspended
           - trial
         description: Filter by subscription status.
@@ -6413,8 +6412,7 @@ paths:
   /api/subscriptions/{id}/upgrade/:
     post:
       operationId: subscriptions_upgrade_create
-      description: Records a paid change for payment confirmation or applies the Free
-        plan immediately.
+      description: Applies the selected plan and billing cycle immediately.
       summary: Upgrade or downgrade plan
       parameters:
       - in: path
@@ -14490,7 +14488,7 @@ components:
         billing_cycle:
           allOf:
           - $ref: '#/components/schemas/BillingCycleEnum'
-          default: trial
+          default: monthly
       required:
       - company_id
       - plan_id
@@ -14509,14 +14507,6 @@ components:
           type: string
           readOnly: true
           default: ''
-        pending_plan:
-          allOf:
-          - $ref: '#/components/schemas/PlanList'
-          readOnly: true
-        pending_billing_cycle:
-          oneOf:
-          - $ref: '#/components/schemas/BillingCycleEnum'
-          - $ref: '#/components/schemas/BlankEnum'
         amount_due:
           type: string
           readOnly: true
@@ -14604,7 +14594,6 @@ components:
       - is_usable
       - lifecycle_status
       - live_usage
-      - pending_plan
       - plan
       - usage
     SubscriptionEvent:
@@ -14654,6 +14643,7 @@ components:
       - cancel_scheduled
       - cancel_revoked
       - plan_pending
+      - billing_updated
       type: string
       description: |-
         * `created` - Created
@@ -14668,7 +14658,8 @@ components:
         * `reactivated` - Reactivated
         * `cancel_scheduled` - Cancellation scheduled
         * `cancel_revoked` - Cancellation revoked
-        * `plan_pending` - Plan change awaiting payment
+        * `plan_pending` - Historical plan change request
+        * `billing_updated` - Billing terms updated
     SubscriptionExtendRequest:
       type: object
       properties:
@@ -14980,7 +14971,6 @@ components:
       - expired
       - cancelled
       - suspended
-      - pending_payment
       type: string
       description: |-
         * `trial` - Trial
@@ -14989,7 +14979,6 @@ components:
         * `expired` - Expired
         * `cancelled` - Cancelled
         * `suspended` - Suspended
-        * `pending_payment` - Awaiting payment
     SubscriptionUpgradeRequest:
       type: object
       properties:

@@ -1,7 +1,9 @@
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase
 from django.utils.timezone import localdate
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
@@ -9,7 +11,7 @@ from rest_framework_simplejwt.tokens import AccessToken
 from apps.accounts.models import RoleType, User
 from apps.companies.models import Company
 from apps.customers.models import CustomerProfile
-from apps.subscriptions.models import Plan, SubscriptionEvent
+from apps.subscriptions.models import Plan, SubscriptionEvent, SubscriptionPayment
 from apps.subscriptions.tasks import transition_expired_subscriptions
 
 
@@ -81,9 +83,9 @@ class SubscriptionWorkflowTests(TestCase):
         return sub
 
     def test_pending_company_approval_and_trial_conversion(self):
-        self.assertEqual(
-            self.admin.get("/api/my-subscription/").data["lifecycle_status"], "pending"
-        )
+        response = self.admin.get("/api/my-subscription/")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data["code"], "SUBSCRIPTION_REQUIRED")
         sub = self.approve()
         self.assertEqual(self.approve().pk, sub.pk)
         self.assertEqual(sub.lifecycle_status, "trialing")
@@ -143,25 +145,82 @@ class SubscriptionWorkflowTests(TestCase):
             self.admin.get("/api/my-subscription/").data["lifecycle_status"], "canceled"
         )
 
-    def test_plan_change_requires_payment_and_respects_roles(self):
-        sub = self.confirmed_subscription()
-        pro = Plan.objects.get(tier="professional")
+    def assign_first_plan(self, tier, billing_cycle=None):
+        plan = Plan.objects.get(tier=tier)
+        payload = {"company_id": str(self.company.pk), "plan_id": str(plan.pk)}
+        if billing_cycle:
+            payload["billing_cycle"] = billing_cycle
+        response = self.super_client.post("/api/subscriptions/", payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.company.refresh_from_db()
+        return self.company.subscription
+
+    def test_paid_assignment_starts_the_selected_period(self):
+        sub = self.assign_first_plan("starter", "yearly")
+        self.assertEqual(sub.lifecycle_status, "active")
+        self.assertEqual(sub.current_period_start, localdate())
+        self.assertEqual(sub.current_period_end, localdate() + timedelta(days=365))
+        self.assertEqual(sub.price_paid, 0)
+        self.assertEqual(self.company.status, "active")
+        self.assertEqual(self.company.settings.current_plan_tier, "starter")
+        self.assertFalse(SubscriptionPayment.objects.filter(subscription=sub).exists())
+
+    def test_free_to_starter_is_immediate_and_payment_renews_once(self):
+        sub = self.assign_first_plan("free")
+        self.assertEqual(sub.billing_cycle, "monthly")
+        self.assertIsNone(sub.current_period_end)
+        starter = Plan.objects.get(tier="starter")
         url = f"/api/subscriptions/{sub.pk}/upgrade/"
-        payload = {"plan_id": str(pro.pk), "billing_cycle": "monthly"}
+        payload = {"plan_id": str(starter.pk), "billing_cycle": "monthly"}
         self.assertEqual(self.admin.post(url, payload, format="json").status_code, 403)
         response = self.super_client.post(url, payload, format="json")
         self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["lifecycle_status"], "active")
         self.assertEqual(response.data["plan"]["tier"], "starter")
-        self.assertEqual(response.data["pending_plan"]["tier"], "professional")
-        payment = self.payment(sub, amount="4999.00", key="upgrade-payment")
-        self.assertEqual(
-            self.super_client.post(
-                f"/api/subscription-payments/{payment}/confirm/"
-            ).status_code,
-            200,
-        )
+        first_end = localdate() + timedelta(days=30)
         sub.refresh_from_db()
-        self.assertEqual(sub.plan_id, pro.pk)
+        self.assertEqual(sub.current_period_end, first_end)
+        self.assertEqual(sub.price_paid, 0)
+        with patch("apps.subscriptions.services.timezone.localdate", return_value=localdate() + timedelta(days=1)):
+            self.assertEqual(self.super_client.post(url, payload, format="json").status_code, 200)
+        sub.refresh_from_db()
+        self.assertEqual(sub.current_period_end, first_end)
+        self.assertEqual(sub.events.filter(event_type=SubscriptionEvent.EventType.UPGRADED).count(), 1)
+
+        payment = self.payment(sub, key="starter-renewal")
+        confirm = f"/api/subscription-payments/{payment}/confirm/"
+        self.assertEqual(self.super_client.post(confirm).status_code, 200)
+        self.assertEqual(self.super_client.post(confirm).status_code, 200)
+        sub.refresh_from_db()
+        self.assertEqual(sub.current_period_end, first_end + timedelta(days=30))
+
+    def test_cancelled_or_expired_paid_subscription_requires_renewal(self):
+        for previous in ("cancelled", "expired"):
+            with self.subTest(previous=previous):
+                sub = self.company.subscription or self.assign_first_plan("starter")
+                sub.status = previous
+                sub.save(update_fields=["status"])
+                response = self.super_client.post(f"/api/subscriptions/{sub.pk}/reactivate/")
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.data["code"], "RENEWAL_REQUIRED")
+                sub.refresh_from_db()
+                self.assertEqual(sub.status, previous)
+
+                payment_id = self.payment(sub, key=f"renew-{previous}")
+                confirm = f"/api/subscription-payments/{payment_id}/confirm/"
+                self.assertEqual(self.super_client.post(confirm).status_code, 200)
+                sub.refresh_from_db()
+                self.assertEqual(sub.lifecycle_status, "active")
+
+    def test_reactivates_by_explicit_plan_assignment(self):
+        sub = self.assign_first_plan("starter")
+        self.assertEqual(self.super_client.post(f"/api/subscriptions/{sub.pk}/cancel/", {"at_period_end": False}).status_code, 200)
+        response = self.super_client.post(f"/api/subscriptions/{sub.pk}/upgrade/", {
+            "plan_id": str(sub.plan_id), "billing_cycle": "monthly",
+        })
+        self.assertEqual(response.status_code, 200, response.data)
+        sub.refresh_from_db()
+        self.assertEqual(sub.lifecycle_status, "active")
 
     def test_customer_quota_and_usage(self):
         sub = self.approve()
@@ -238,3 +297,62 @@ class SubscriptionWorkflowTests(TestCase):
         self.assertEqual(
             self.super_client.post(f"{path}toggle-active/").status_code, 400
         )
+
+
+class ImmediateAssignmentMigrationTests(TransactionTestCase):
+    def test_moves_legacy_subscriptions_to_supported_states(self):
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
+        old = [("subscriptions", "0005_backfill_company_subscriptions")]
+        executor.migrate(old)
+        apps = executor.loader.project_state(old).apps
+        plan_model = apps.get_model("subscriptions", "Plan")
+        subscription_model = apps.get_model("subscriptions", "Subscription")
+        event_model = apps.get_model("subscriptions", "SubscriptionEvent")
+        payment_model = apps.get_model("subscriptions", "SubscriptionPayment")
+        company_model = apps.get_model("companies", "Company")
+        free = plan_model.objects.get(tier="free")
+        starter = plan_model.objects.get(tier="starter")
+
+        def company(slug, company_status, **subscription_fields):
+            sub = subscription_model.objects.create(**subscription_fields)
+            return company_model.objects.create(
+                name=slug, slug=slug, status=company_status,
+                contact_email=f"{slug}@example.com", subscription=sub,
+            )
+
+        queued = company("queued", "active", plan=free, billing_cycle="monthly",
+                         status="active", pending_plan=starter, pending_billing_cycle="yearly",
+                         pending_discount_pct=10)
+        payment_pk = payment_model.objects.create(
+            subscription=queued.subscription, payment_method="manual",
+            amount=17991, idempotency_key="payment-to-preserve",
+        ).pk
+        first = company("first", "expired", plan=starter, billing_cycle="monthly",
+                        status="pending_payment")
+        reactivation = company("unpaid", "expired", plan=starter, billing_cycle="monthly",
+                               status="pending_payment", current_period_end=localdate())
+        event_model.objects.create(subscription=reactivation.subscription, event_type="cancelled")
+        event_model.objects.create(subscription=reactivation.subscription, event_type="reactivated")
+        suspended = company("suspended", "suspended", plan=free, billing_cycle="monthly",
+                            status="suspended", suspended_from_status="pending_payment",
+                            pending_plan=starter, pending_billing_cycle="monthly")
+
+        MigrationExecutor(connection).migrate(latest)
+
+        queued = Company.objects.get(pk=queued.pk)
+        self.assertEqual(queued.subscription.plan.tier, "starter")
+        self.assertEqual(queued.subscription.discount_pct, 10)
+        self.assertEqual(queued.subscription.current_period_end, localdate() + timedelta(days=365))
+        self.assertEqual(queued.settings.current_plan_tier, "starter")
+        self.assertEqual(SubscriptionPayment.objects.get(pk=payment_pk).status, "pending")
+        first = Company.objects.get(pk=first.pk)
+        self.assertEqual(first.status, "active")
+        self.assertEqual(first.subscription.current_period_end, localdate() + timedelta(days=30))
+        reactivation = Company.objects.get(pk=reactivation.pk)
+        self.assertEqual(reactivation.subscription.status, "cancelled")
+        suspended = Company.objects.get(pk=suspended.pk)
+        self.assertEqual(suspended.subscription.status, "suspended")
+        self.assertEqual(suspended.subscription.suspended_from_status, "expired")
+        self.assertEqual(suspended.subscription.plan.tier, "free")

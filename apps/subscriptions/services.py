@@ -1,5 +1,5 @@
 from datetime import timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
 from django.utils import timezone
@@ -25,7 +25,6 @@ COMPANY_STATUS = {
     S.EXPIRED: CompanyStatus.EXPIRED,
     S.CANCELLED: CompanyStatus.EXPIRED,
     S.SUSPENDED: CompanyStatus.SUSPENDED,
-    S.PENDING_PAYMENT: CompanyStatus.EXPIRED,
 }
 
 
@@ -48,12 +47,10 @@ def effective_status(subscription, today=None):
     return current
 
 
-def sync_company_from_subscription(subscription, *, refresh_plan=False):
+def sync_company_from_subscription(subscription):
     company = subscription.company
     company.status = COMPANY_STATUS[subscription.status]
     company.save(update_fields=["status", "updated_at"])
-    if refresh_plan:
-        apply_plan_to_company(company, subscription.plan)
 
 
 def lock_subscription(subscription_id):
@@ -66,7 +63,7 @@ def lock_subscription(subscription_id):
         return None
     subscription = (
         Subscription.objects.select_for_update(of=("self",))
-        .select_related("plan", "pending_plan")
+        .select_related("plan")
         .get(pk=subscription_id)
     )
     subscription.company = company
@@ -86,7 +83,8 @@ def set_subscription_status(subscription, status, *, today, reset_period=False):
         subscription.current_period_end = subscription.trial_end
     elif status == S.ACTIVE:
         if subscription.plan.tier == PlanTier.FREE:
-            subscription.current_period_start = today
+            if reset_period or subscription.current_period_start is None:
+                subscription.current_period_start = today
             subscription.current_period_end = None
         elif reset_period:
             subscription.current_period_start = today
@@ -130,12 +128,7 @@ def transition_subscription(subscription_id, status, *, today, reset_period=Fals
 
 
 def attach_subscription(company, plan, billing_cycle, performed_by):
-    if billing_cycle == BillingCycle.TRIAL:
-        state = S.TRIAL
-    elif plan.tier == PlanTier.FREE:
-        state = S.ACTIVE
-    else:
-        state = S.PENDING_PAYMENT
+    state = S.TRIAL if billing_cycle == BillingCycle.TRIAL else S.ACTIVE
 
     subscription = Subscription.objects.create(
         plan=plan,
@@ -145,13 +138,55 @@ def attach_subscription(company, plan, billing_cycle, performed_by):
     company.subscription = subscription
     company.save(update_fields=["subscription"])
     subscription.company = company
-    set_subscription_status(subscription, state, today=timezone.localdate())
+    set_subscription_status(
+        subscription, state, today=timezone.localdate(), reset_period=True
+    )
     apply_plan_to_company(company, plan)
     SubscriptionEvent.objects.create(
         subscription=subscription,
         event_type=SubscriptionEvent.EventType.CREATED,
         performed_by=performed_by,
         to_plan=plan,
+    )
+    return subscription
+
+
+def assign_plan(subscription, plan, billing_cycle, discount, *, performed_by, notes):
+    today = timezone.localdate()
+    previous_plan = subscription.plan
+    previous_status = effective_status(subscription, today)
+    change_plan = previous_plan.pk != plan.pk
+    change_cycle = subscription.billing_cycle != billing_cycle
+    discount = Decimal(0) if plan.tier == PlanTier.FREE else discount
+    reset_period = change_plan or change_cycle or previous_status != S.ACTIVE
+    if not reset_period and subscription.discount_pct == discount and not notes:
+        return subscription
+
+    subscription.plan = plan
+    subscription.billing_cycle = billing_cycle
+    subscription.discount_pct = discount
+    subscription.cancel_at_period_end = False
+    if reset_period:
+        subscription.price_paid = Decimal(0)
+    set_subscription_status(subscription, S.ACTIVE, today=today, reset_period=reset_period)
+    if change_plan:
+        apply_plan_to_company(subscription.company, plan)
+
+    events = SubscriptionEvent.EventType
+    if change_plan:
+        tiers = PlanTier.values
+        event = events.UPGRADED if tiers.index(plan.tier) > tiers.index(previous_plan.tier) else events.DOWNGRADED
+    elif previous_status != S.ACTIVE:
+        event = events.REACTIVATED
+    else:
+        event = events.BILLING_UPDATED
+    SubscriptionEvent.objects.create(
+        subscription=subscription,
+        event_type=event,
+        from_plan=previous_plan,
+        to_plan=plan,
+        performed_by=performed_by,
+        notes=notes,
     )
     return subscription
 
@@ -166,15 +201,11 @@ def approve_company(company, performed_by):
 
 
 def payment_quote(subscription):
-    plan = subscription.pending_plan or subscription.plan
-    cycle = subscription.pending_billing_cycle or subscription.billing_cycle
+    plan = subscription.plan
+    cycle = subscription.billing_cycle
     if cycle == BillingCycle.TRIAL:
         cycle = BillingCycle.MONTHLY
-    discount = (
-        subscription.pending_discount_pct
-        if subscription.pending_plan_id
-        else subscription.discount_pct
-    )
+    discount = subscription.discount_pct
     base = plan.yearly_price if cycle == BillingCycle.YEARLY else plan.monthly_price
     amount = (base * (1 - discount / Decimal(100))).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -185,6 +216,15 @@ def payment_quote(subscription):
         "discount_pct": str(discount),
         "amount": str(amount),
     }
+
+
+def can_renew(subscription):
+    state = effective_status(subscription)
+    return (
+        subscription.plan.tier != PlanTier.FREE
+        and state != S.SUSPENDED
+        and (not subscription.cancel_at_period_end or state == S.CANCELLED)
+    )
 
 
 def renew_from_payment(subscription, payment, quote):
@@ -199,13 +239,8 @@ def renew_from_payment(subscription, payment, quote):
         if same_plan and old_status == S.ACTIVE
         else today
     )
-    subscription.plan_id = quote["plan_id"]
     subscription.billing_cycle = quote["billing_cycle"]
-    subscription.discount_pct = Decimal(quote["discount_pct"])
     subscription.price_paid = payment.amount
-    subscription.pending_plan = None
-    subscription.pending_billing_cycle = ""
-    subscription.pending_discount_pct = Decimal(0)
     subscription.current_period_start = (
         subscription.current_period_start or today if start > today else today
     )

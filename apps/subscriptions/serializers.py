@@ -250,7 +250,6 @@ class SubscriptionDetailSerializer(serializers.ModelSerializer):
     company_name = serializers.CharField(
         source="company.name", read_only=True, default=""
     )
-    pending_plan = PlanListSerializer(read_only=True)
     live_usage = serializers.SerializerMethodField()
     grace_period_end = serializers.SerializerMethodField()
     amount_due = serializers.SerializerMethodField()
@@ -258,6 +257,7 @@ class SubscriptionDetailSerializer(serializers.ModelSerializer):
 
     def get_grace_period_end(self, obj) -> str | None:
         from datetime import timedelta
+
         from apps.subscriptions.services import GRACE_DAYS
 
         end = obj.grace_period_end
@@ -304,8 +304,6 @@ class SubscriptionDetailSerializer(serializers.ModelSerializer):
             "id",
             "plan",
             "company_name",
-            "pending_plan",
-            "pending_billing_cycle",
             "amount_due",
             "feature_availability",
             "live_usage",
@@ -333,8 +331,9 @@ class SubscriptionDetailSerializer(serializers.ModelSerializer):
     def get_days_remaining(self, obj):
         end = obj.current_period_end
         if obj.lifecycle_status == "past_due":
-            from apps.subscriptions.services import GRACE_DAYS
             from datetime import timedelta
+
+            from apps.subscriptions.services import GRACE_DAYS
 
             end = obj.grace_period_end or end + timedelta(days=GRACE_DAYS)
         if end:
@@ -377,7 +376,7 @@ class SubscriptionCreateSerializer(serializers.Serializer):
     company_id = serializers.UUIDField()
     plan_id = serializers.UUIDField()
     billing_cycle = serializers.ChoiceField(
-        choices=BillingCycle.choices, default=BillingCycle.TRIAL
+        choices=BillingCycle.choices, default=BillingCycle.MONTHLY
     )
 
     def validate_company_id(self, value):

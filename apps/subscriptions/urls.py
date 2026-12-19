@@ -53,14 +53,13 @@ urlpatterns = [
     # GET    /api/subscriptions/                    List all subscriptions (?status= ?tier=)
     # GET    /api/subscriptions/<pk>/               Full detail (plan + events + usage snapshots)
     # POST   /api/subscriptions/<pk>/upgrade/       Upgrade or downgrade plan + billing cycle
-    #          Recalculates price_paid with discount
+    #          Applies the plan immediately and starts a period when the plan or cycle changes
     #          Writes immutable SubscriptionEvent (upgraded / downgraded)
     #          Syncs company.status → active
     # POST   /api/subscriptions/<pk>/extend/        Extend current_period_end by N days
-    #          Reactivates expired / grace / suspended subscriptions automatically
+    #          Extends an open trial, active period, or grace period
     # POST   /api/subscriptions/<pk>/cancel/        Cancel subscription → company marked expired
-    # POST   /api/subscriptions/<pk>/reactivate/    Reactivate cancelled / expired / suspended
-    #          Sets fresh 30-day period from today
+    # POST   /api/subscriptions/<pk>/reactivate/    Resume a suspension or undo scheduled cancellation
     # GET    /api/subscriptions/<pk>/events/        Immutable event history (newest first)
     # GET    /api/subscriptions/<pk>/usage/         Monthly usage snapshots (newest first)
     path(

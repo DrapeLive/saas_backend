@@ -18,16 +18,15 @@ from rest_framework.viewsets import GenericViewSet
 
 from apps.accounts.authentication import CustomJWTAuthentication
 from apps.accounts.permissions import IsAdmin, IsSuperAdmin
-from apps.companies.models import Company
+from apps.companies.models import Company, CompanyStatus
 from apps.core.openapi import RESPONSE_400, RESPONSE_404
 from apps.subscriptions.models import (
-    BillingCycle,
     Plan,
     PlanTier,
     Subscription,
     SubscriptionEvent,
-    SubscriptionStatus,
     SubscriptionPayment,
+    SubscriptionStatus,
     UsageSnapshot,
 )
 from apps.subscriptions.serializers import (
@@ -50,14 +49,15 @@ from apps.subscriptions.serializers import (
 )
 from apps.subscriptions.services import (
     PUBLIC_STATUS,
+    assign_plan,
     attach_subscription,
+    can_renew,
     effective_status,
     lock_subscription,
     payment_quote,
+    renew_from_payment,
     resume_subscription,
     set_subscription_status,
-    renew_from_payment,
-    sync_company_from_subscription,
 )
 
 # ─────────────────────────────────────────────────────────────────
@@ -301,7 +301,7 @@ class PlanViewSet(GenericViewSet):
         tags=["Subscriptions"],
         summary="Upgrade or downgrade plan",
         description=(
-            "Records a paid change for payment confirmation or applies the Free plan immediately."
+            "Applies the selected plan and billing cycle immediately."
         ),
         request=SubscriptionUpgradeSerializer,
         responses={
@@ -409,6 +409,8 @@ class SubscriptionViewSet(GenericViewSet):
 
         company = serializer.context["company"]
         company = Company.objects.select_for_update().get(pk=company.pk)
+        if company.is_deleted or company.status == CompanyStatus.SUSPENDED:
+            return Response({"detail": "This company cannot be assigned a subscription."}, status=409)
         if company.subscription_id:
             return Response(
                 {"detail": "This company already has a subscription."},
@@ -444,32 +446,14 @@ class SubscriptionViewSet(GenericViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         plan = Plan.objects.get(id=data["plan_id"], is_active=True)
-        previous_plan = subscription.plan
         if subscription.status == SubscriptionStatus.SUSPENDED:
             return Response({"detail": "Resume the company before changing its plan."}, status=409)
-        if subscription.cancel_at_period_end:
+        if subscription.cancel_at_period_end and effective_status(subscription) != SubscriptionStatus.CANCELLED:
             return Response({"detail": "Undo the scheduled cancellation before changing plans."}, status=409)
 
-        if plan.tier == PlanTier.FREE:
-            subscription.plan = plan
-            subscription.billing_cycle = data["billing_cycle"]
-            subscription.price_paid = Decimal(0)
-            subscription.discount_pct = Decimal(0)
-            subscription.pending_plan = None
-            subscription.pending_billing_cycle = ""
-            set_subscription_status(subscription, SubscriptionStatus.ACTIVE, today=localdate())
-            sync_company_from_subscription(subscription, refresh_plan=True)
-            event = SubscriptionEvent.EventType.DOWNGRADED
-        else:
-            subscription.pending_plan = plan
-            subscription.pending_billing_cycle = data["billing_cycle"]
-            subscription.pending_discount_pct = data["discount_pct"]
-            subscription.save()
-            event = SubscriptionEvent.EventType.PLAN_PENDING
-
-        SubscriptionEvent.objects.create(
-            subscription=subscription, event_type=event,
-            from_plan=previous_plan, to_plan=plan, performed_by=request.user,
+        assign_plan(
+            subscription, plan, data["billing_cycle"], data["discount_pct"],
+            performed_by=request.user,
             notes=data.get("notes", ""),
         )
         return Response(SubscriptionDetailSerializer(subscription).data)
@@ -549,14 +533,13 @@ class SubscriptionViewSet(GenericViewSet):
             resume_subscription(subscription, today)
             event = SubscriptionEvent.EventType.REACTIVATED
         elif current in (SubscriptionStatus.CANCELLED, SubscriptionStatus.EXPIRED):
+            if subscription.plan.tier != PlanTier.FREE:
+                return Response({
+                    "code": "RENEWAL_REQUIRED",
+                    "detail": "Confirm a renewal payment or assign a plan to restore access.",
+                }, status=409)
             subscription.cancel_at_period_end = False
-            subscription.cancelled_at = None
-            target = SubscriptionStatus.PENDING_PAYMENT
-            if subscription.plan.tier == PlanTier.FREE:
-                target = SubscriptionStatus.ACTIVE
-            elif subscription.current_period_end and today < subscription.current_period_end:
-                target = SubscriptionStatus.TRIAL if subscription.billing_cycle == BillingCycle.TRIAL else SubscriptionStatus.ACTIVE
-            set_subscription_status(subscription, target, today=today)
+            set_subscription_status(subscription, SubscriptionStatus.ACTIVE, today=today, reset_period=True)
             event = SubscriptionEvent.EventType.REACTIVATED
         else:
             return Response({"detail": "This subscription cannot be reactivated."}, status=409)
@@ -660,12 +643,10 @@ class SubscriptionPaymentViewSet(GenericViewSet):
             ):
                 return Response({"detail": "This payment key is already in use."}, status=409)
             return Response(SubscriptionPaymentDetailSerializer(existing).data)
-        if effective_status(subscription) in (
-            SubscriptionStatus.CANCELLED, SubscriptionStatus.SUSPENDED
-        ) or subscription.cancel_at_period_end:
-            return Response({"detail": "This subscription cannot accept a payment."}, status=409)
-        if (subscription.pending_plan or subscription.plan).tier == PlanTier.FREE:
+        if subscription.plan.tier == PlanTier.FREE:
             return Response({"detail": "The Free plan does not require payment."}, status=400)
+        if not can_renew(subscription):
+            return Response({"detail": "This subscription cannot accept a payment."}, status=409)
         quote = payment_quote(subscription)
         if data["amount"] != Decimal(quote["amount"]):
             return Response({"amount": [f"The amount due is {quote['amount']} INR."]}, status=400)
@@ -703,8 +684,7 @@ class SubscriptionPaymentViewSet(GenericViewSet):
             return Response({"detail": "Only pending payments can be confirmed."}, status=409)
         current_quote = payment_quote(subscription)
         if (
-            effective_status(subscription) in (SubscriptionStatus.CANCELLED, SubscriptionStatus.SUSPENDED)
-            or subscription.cancel_at_period_end
+            not can_renew(subscription)
             or (payment.billing_quote and payment.billing_quote != current_quote)
             or payment.amount != Decimal(current_quote["amount"])
             or payment.currency != "INR"
@@ -813,11 +793,9 @@ class MySubscriptionViewSet(GenericViewSet):
     # GET /api/my-subscription/
     def list(self, request):
         subscription = self._get_subscription(request)
-        if not subscription and request.user.company and request.user.company.status == "pending":
-            return Response({"status": "pending", "lifecycle_status": "pending"})
         if not subscription:
             return Response(
-                {"detail": "No subscription found for your company."},
+                {"code": "SUBSCRIPTION_REQUIRED", "detail": "No subscription has been assigned to your company."},
                 status=status.HTTP_404_NOT_FOUND,
             )
         return Response(SubscriptionDetailSerializer(subscription).data)

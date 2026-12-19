@@ -25,7 +25,6 @@ class SubscriptionStatus(models.TextChoices):
     EXPIRED = "expired", "Expired"
     CANCELLED = "cancelled", "Cancelled"
     SUSPENDED = "suspended", "Suspended"
-    PENDING_PAYMENT = "pending_payment", "Awaiting payment"
 
 
 class Plan(UUIDModel, TimeStampedModel):
@@ -160,17 +159,6 @@ class Subscription(UUIDModel, TimeStampedModel):
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancel_at_period_end = models.BooleanField(default=False)
     suspended_from_status = models.CharField(max_length=15, blank=True)
-    pending_plan = models.ForeignKey(
-        Plan, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
-    )
-    pending_billing_cycle = models.CharField(
-        max_length=10,
-        choices=BillingCycle.choices,
-        blank=True,
-    )
-    pending_discount_pct = models.DecimalField(
-        max_digits=5, decimal_places=2, default=0
-    )
 
     price_paid = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     discount_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
@@ -221,7 +209,8 @@ class SubscriptionEvent(UUIDModel):
         REACTIVATED = "reactivated", "Reactivated"
         CANCEL_SCHEDULED = "cancel_scheduled", "Cancellation scheduled"
         CANCEL_REVOKED = "cancel_revoked", "Cancellation revoked"
-        PLAN_PENDING = "plan_pending", "Plan change awaiting payment"
+        PLAN_PENDING = "plan_pending", "Historical plan change request"
+        BILLING_UPDATED = "billing_updated", "Billing terms updated"
 
     subscription = models.ForeignKey(
         Subscription, on_delete=models.CASCADE, related_name="events"
